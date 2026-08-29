@@ -1,6 +1,47 @@
-import * as THREE from "./vendor/three.module.js?v=3depb-render-drag-20260614-03";
-import { OrbitControls } from "./vendor/OrbitControls.js?v=3depb-render-drag-20260614-03";
-import { PLYLoader } from "./vendor/PLYLoader.js?v=3depb-render-drag-20260614-03";
+let THREE = null;
+let OrbitControls = null;
+let PLYLoader = null;
+let avatarRenderModulesPromise = null;
+
+async function loadAvatarRenderModules() {
+  if (THREE && OrbitControls && PLYLoader) return;
+  if (!avatarRenderModulesPromise) {
+    avatarRenderModulesPromise = Promise.all([
+      // OrbitControls and PLYLoader import this exact unversioned URL. Keeping
+      // one canonical URL avoids downloading and instantiating Three.js twice.
+      import("./vendor/three.module.js"),
+      import("./vendor/OrbitControls.js?v=3depb-render-drag-20260614-03"),
+      import("./vendor/PLYLoader.js?v=3depb-render-drag-20260614-03"),
+    ])
+      .then(([threeModule, controlsModule, loaderModule]) => {
+        THREE = threeModule;
+        OrbitControls = controlsModule.OrbitControls;
+        PLYLoader = loaderModule.PLYLoader;
+      })
+      .catch((error) => {
+        avatarRenderModulesPromise = null;
+        throw error;
+      });
+  }
+  await avatarRenderModulesPromise;
+}
+
+const BOOTH_BASE_PATH = location.pathname === "/demo" || location.pathname.startsWith("/demo/") ? "/demo" : "";
+
+function boothPath(value) {
+  if (!BOOTH_BASE_PATH || typeof value !== "string" || !value.startsWith("/")) return value;
+  if (value === BOOTH_BASE_PATH || value.startsWith(`${BOOTH_BASE_PATH}/`)) return value;
+  return `${BOOTH_BASE_PATH}${value}`;
+}
+
+function normalizeBoothPayload(value) {
+  if (typeof value === "string") return boothPath(value);
+  if (Array.isArray(value)) return value.map(normalizeBoothPayload);
+  if (!value || typeof value !== "object") return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, normalizeBoothPayload(item)])
+  );
+}
 
 const SESSION_KEY = "3depb_session";
 const GUEST_HISTORY_KEY = "3depb_guest_history";
@@ -52,9 +93,11 @@ let monitorGain = null;
 let recordingBuffers = [];
 let recordingLength = 0;
 let recordingSampleRate = 0;
+let recordingCameraEnabled = false;
 let currentAvatarId = "306";
 let avatarSelectionPrompted = false;
 let currentAvatarBackgroundId = "study";
+let conversationLanguage = "en";
 let cameraOn = true;
 let micOn = true;
 let isRecording = false;
@@ -78,6 +121,7 @@ let autoVad = {
   baseline: 0.012,
 };
 let avatarVideoUrl = "";
+let avatarVideoObjectUrl = "";
 let avatarAudioUrl = "";
 let avatarRunId = "";
 let avatarVideoReadyForListening = true;
@@ -106,6 +150,7 @@ let renderPreviewTimer = null;
 let renderPreviewLoopTimer = null;
 let activeJobId = "";
 let currentUploadController = null;
+let avatarVideoDownloadController = null;
 let guestId = "";
 let guestSessionStartedThisPage = false;
 let avatarViewerState = {
@@ -219,11 +264,16 @@ function resetGuestRuntimeState() {
     currentUploadController.abort();
     currentUploadController = null;
   }
+  if (avatarVideoDownloadController) {
+    avatarVideoDownloadController.abort();
+    avatarVideoDownloadController = null;
+  }
   autoSubmissionActive = false;
   guestId = "";
   guestConversations = [];
   guestSessionStartedThisPage = false;
   conversations = [];
+  releaseAvatarVideoObjectUrl();
   avatarVideoUrl = "";
   avatarAudioUrl = "";
   avatarRunId = "";
@@ -267,7 +317,7 @@ async function hydrateSession() {
 async function apiFetch(path, options = {}) {
   const isFormData = options.body instanceof FormData;
   const session = getSession();
-  const apiPath = location.protocol === "file:" && path.startsWith("/") ? `http://127.0.0.1:7862${path}` : path;
+  const apiPath = location.protocol === "file:" && path.startsWith("/") ? `http://127.0.0.1:7862${path}` : boothPath(path);
   let response;
   try {
     response = await fetch(apiPath, {
@@ -284,7 +334,7 @@ async function apiFetch(path, options = {}) {
   } catch (error) {
     throw new Error("Failed to reach the login service. Start it with: bash scripts/avatar.sh 3depb");
   }
-  const payload = await response.json().catch(() => ({}));
+  const payload = normalizeBoothPayload(await response.json().catch(() => ({})));
   if (!response.ok) {
     throw new Error(payload.error || "Request failed");
   }
@@ -335,6 +385,63 @@ function versionedImageUrl(url, version = "1") {
   return `${url}${separator}v=${encodeURIComponent(version || "1")}`;
 }
 
+function avatarIdlePortraitSources(item) {
+  const idlePortraits = {
+    "306": {
+      preview: "/digital_human_images/306_idle_showcase_preview_v3.webp",
+      full: "/digital_human_images/306_idle_showcase_cutout_v3.webp",
+      fallback: "/digital_human_images/306_idle_showcase_cutout_v2.png",
+    },
+    "2001": {
+      preview: "/digital_human_images/2001_idle_showcase_preview_v3.webp",
+      full: "/digital_human_images/2001_idle_showcase_cutout_v3.webp",
+      fallback: "/digital_human_images/2001_idle_showcase_cutout_v2.png",
+    },
+    "2002": {
+      preview: "/digital_human_images/2002_idle_showcase_preview_v3.webp",
+      full: "/digital_human_images/2002_idle_showcase_cutout_v3.webp",
+      fallback: "/digital_human_images/2002_idle_showcase_cutout_v2.png",
+    },
+    "2003": {
+      preview: "/digital_human_images/2003_idle_showcase_preview_v3.webp",
+      full: "/digital_human_images/2003_idle_showcase_cutout_v3.webp",
+      fallback: "/digital_human_images/2003_idle_showcase_cutout_v2.png",
+    },
+  };
+  const avatarId = String(item?.avatarId || item?.id || "");
+  const mapped = idlePortraits[avatarId];
+  const version = item?.imageVersion || "1";
+  const fallbackUrl = String(mapped?.fallback ? boothPath(mapped.fallback) : item?.imageUrl || "").trim();
+  return {
+    previewUrl: mapped?.preview ? versionedImageUrl(boothPath(mapped.preview), version) : versionedImageUrl(fallbackUrl, version),
+    fullUrl: mapped?.full ? versionedImageUrl(boothPath(mapped.full), version) : versionedImageUrl(fallbackUrl, version),
+    fallbackUrl: versionedImageUrl(fallbackUrl, version),
+  };
+}
+
+function optimizedAvatarBackgroundUrl(item) {
+  const imageUrl = String(item?.imageUrl || item?.image_url || "");
+  if (imageUrl === "/digital_human_backgrounds/study_db692a17.png") {
+    return "/digital_human_backgrounds/study_db692a17_v2.webp";
+  }
+  return imageUrl;
+}
+
+function preloadRoomVisualAssets(item) {
+  const portrait = avatarIdlePortraitSources(item);
+  const background = avatarBackgroundById(currentAvatarBackgroundId);
+  const backgroundUrl = optimizedAvatarBackgroundUrl(background);
+  [portrait.previewUrl, portrait.fullUrl, backgroundUrl]
+    .filter(Boolean)
+    .forEach((url) => preloadImage(boothPath(url)).catch(() => {}));
+}
+
+function shouldShowAvatarIdlePortrait() {
+  // The portrait is an initial empty-state only. Once a reply video exists,
+  // keep that video (including its final frame) visible until a newer reply is ready.
+  return activeAvatarView === "video" && !avatarVideoUrl;
+}
+
 function adminAvatarPreviewMarkup(item) {
   const imageUrl = versionedImageUrl(item.imageUrl || "", item.imageVersion || "1");
   return `
@@ -354,7 +461,7 @@ function avatarSwatchMarkup(item) {
 }
 
 function avatarBackgroundStyle(item) {
-  const imageUrl = String(item?.imageUrl || item?.image_url || "");
+  const imageUrl = optimizedAvatarBackgroundUrl(item);
   if (!imageUrl) return "";
   const imageVersion = item?.imageVersion || item?.image_version || "1";
   const separator = imageUrl.includes("?") ? "&" : "?";
@@ -491,6 +598,86 @@ function topbar(title, session, options = {}) {
   `;
 }
 
+function landingOrbitMarkup() {
+  return `
+    <div class="cosmic-scene" aria-hidden="true">
+      <div class="cosmic-halo cosmic-halo-left"></div>
+      <div class="cosmic-halo cosmic-halo-right"></div>
+      <svg class="orbit-system" viewBox="0 0 1000 620" focusable="false">
+        <defs>
+          <path id="orbitPathWide" d="M 72 310 A 428 118 0 1 0 928 310 A 428 118 0 1 0 72 310" />
+          <path id="orbitPathMid" d="M 142 310 A 358 158 0 1 0 858 310 A 358 158 0 1 0 142 310" />
+          <path id="orbitPathTight" d="M 232 310 A 268 96 0 1 0 768 310 A 268 96 0 1 0 232 310" />
+          <radialGradient id="planetMint" cx="32%" cy="26%" r="74%">
+            <stop offset="0%" stop-color="#9effe6" />
+            <stop offset="44%" stop-color="#39d7b6" />
+            <stop offset="100%" stop-color="#0d766c" />
+          </radialGradient>
+          <radialGradient id="planetCoral" cx="30%" cy="24%" r="76%">
+            <stop offset="0%" stop-color="#ffd099" />
+            <stop offset="48%" stop-color="#ff7b67" />
+            <stop offset="100%" stop-color="#8e2d48" />
+          </radialGradient>
+          <radialGradient id="planetBlue" cx="32%" cy="25%" r="75%">
+            <stop offset="0%" stop-color="#c5dcff" />
+            <stop offset="46%" stop-color="#6c8ee8" />
+            <stop offset="100%" stop-color="#2d376f" />
+          </radialGradient>
+          <radialGradient id="planetViolet" cx="30%" cy="24%" r="76%">
+            <stop offset="0%" stop-color="#f0ccff" />
+            <stop offset="48%" stop-color="#a66fe1" />
+            <stop offset="100%" stop-color="#46306f" />
+          </radialGradient>
+          <filter id="glowMint" x="-180%" y="-180%" width="460%" height="460%">
+            <feGaussianBlur stdDeviation="16" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+          <filter id="glowWarm" x="-180%" y="-180%" width="460%" height="460%">
+            <feGaussianBlur stdDeviation="10" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+          <filter id="glowCool" x="-180%" y="-180%" width="460%" height="460%">
+            <feGaussianBlur stdDeviation="8" result="blur" />
+            <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+          </filter>
+        </defs>
+
+        <g class="orbit-plane orbit-plane-wide" transform="rotate(-8 500 310)">
+          <use href="#orbitPathWide" class="orbit-line orbit-line-wide" />
+          <circle class="planet planet-mint" r="43" fill="url(#planetMint)" filter="url(#glowMint)">
+            <animateMotion dur="18s" begin="-8s" repeatCount="indefinite" rotate="0">
+              <mpath href="#orbitPathWide" />
+            </animateMotion>
+          </circle>
+        </g>
+
+        <g class="orbit-plane orbit-plane-mid" transform="rotate(13 500 310)">
+          <use href="#orbitPathMid" class="orbit-line orbit-line-mid" />
+          <circle class="planet planet-coral" r="25" fill="url(#planetCoral)" filter="url(#glowWarm)">
+            <animateMotion dur="13s" begin="-3s" repeatCount="indefinite" rotate="0">
+              <mpath href="#orbitPathMid" />
+            </animateMotion>
+          </circle>
+          <circle class="planet planet-violet" r="15" fill="url(#planetViolet)" filter="url(#glowCool)">
+            <animateMotion dur="13s" begin="-9.5s" repeatCount="indefinite" rotate="0">
+              <mpath href="#orbitPathMid" />
+            </animateMotion>
+          </circle>
+        </g>
+
+        <g class="orbit-plane orbit-plane-tight" transform="rotate(-19 500 310)">
+          <use href="#orbitPathTight" class="orbit-line orbit-line-tight" />
+          <circle class="planet planet-blue" r="18" fill="url(#planetBlue)" filter="url(#glowCool)">
+            <animateMotion dur="10s" begin="-6s" repeatCount="indefinite" rotate="0">
+              <mpath href="#orbitPathTight" />
+            </animateMotion>
+          </circle>
+        </g>
+      </svg>
+    </div>
+  `;
+}
+
 function renderLogin() {
   stopCamera();
   document.querySelector("#app").innerHTML = `
@@ -498,12 +685,12 @@ function renderLogin() {
       <button class="login-corner-btn" type="button" id="cornerLoginBtn">Log In</button>
       <section class="login-shell">
         <div class="brand-stage">
-          <div class="booth-visual" aria-hidden="true"></div>
+          ${landingOrbitMarkup()}
           <div class="brand-copy">
-            <h1 class="brand-title">3D Emotional Phone Booth</h1>
-            <p class="brand-subtitle">Have immersive emotional conversations with your chosen digital human, then record, review, and manage every session.</p>
+            <h1 class="brand-title">EmpaAva</h1>
+            <p class="brand-subtitle">An Empathetic 3D Avatar Conversation Booth</p>
             <button class="hero-start-btn" type="button" id="startGuestBtn">
-              <span>Start</span>
+              <span>START</span>
             </button>
           </div>
         </div>
@@ -536,7 +723,11 @@ async function startGuestOnboarding() {
   avatarSelectionPrompted = false;
   await loadDigitalHumans();
   await openAvatarSelectionModal({ requireSelection: true, showCancel: false });
-  navigate("#/room");
+  if (location.hash === "#/room") {
+    await render();
+  } else {
+    navigate("#/room");
+  }
 }
 
 function openNicknameModal(options = {}) {
@@ -692,18 +883,45 @@ function renderRoom() {
   const avatar = avatars.find((item) => item.id === currentAvatarId) || avatars[0];
   const displayName = displayNameForUser(session) || session.username;
   const background = avatarBackgroundById(currentAvatarBackgroundId);
+  const idlePortrait = avatarIdlePortraitSources(avatar);
+  const idlePortraitUrl = idlePortrait.previewUrl;
+  const fullPortraitUrl = idlePortrait.fullUrl;
+  const fallbackPortraitUrl = idlePortrait.fallbackUrl;
   const waitingForAvatarVideo = Boolean(avatarVideoUrl && !avatarVideoReadyForListening && !avatarVideoLoadError);
+  const showIdlePortrait = shouldShowAvatarIdlePortrait();
+  const uiCopy = conversationLanguage === "zh"
+    ? {
+        stopped: "已停止",
+        playing: "正在播放回复",
+        loading: "正在加载视频",
+        unavailable: "视频不可用",
+        listening: "倾听中",
+        generating: "正在生成数字人",
+        online: "数字人在线",
+      }
+    : {
+        stopped: "Stopped",
+        playing: "Playing response",
+        loading: "Loading video",
+        unavailable: "Video unavailable",
+        listening: "Listening",
+        generating: "Generating avatar",
+        online: "Digital human online",
+      };
   const listeningTitle = callStopped
-    ? "Stopped"
+    ? uiCopy.stopped
     : waitingForAvatarPlayback
-      ? "Playing response"
+      ? uiCopy.playing
       : waitingForAvatarVideo
-        ? "Loading video"
+        ? uiCopy.loading
         : avatarVideoLoadError
-          ? "Video unavailable"
-          : "Listening";
+          ? uiCopy.unavailable
+          : uiCopy.listening;
   const showVoiceWave = !callStopped && !waitingForAvatarPlayback && !waitingForAvatarVideo && !avatarVideoLoadError;
-  const captionText = currentSubtitleText || currentReplyText;
+  // A generated reply is revealed atomically with its fully downloaded video.
+  // Keep both the previous caption and any partial server text hidden while the
+  // next turn is still generating or being downloaded.
+  const captionText = generationActive ? "" : (currentSubtitleText || currentReplyText);
   document.querySelector("#app").innerHTML = `
     <main class="page">
       ${topbar("3D Emotional Phone Booth", session, { back: true })}
@@ -727,7 +945,7 @@ function renderRoom() {
             <div class="avatar-stage avatar-bg-${escapeHtml(background.id)} ${background.imageUrl ? "has-custom-bg" : ""}" style="--avatar-color: ${avatar.color}; ${avatarBackgroundStyle(background)}">
               ${
                 avatarVideoUrl
-                  ? `<video id="avatarVideo" class="avatar-video" src="${escapeHtml(avatarVideoUrl)}" playsinline controls ${activeAvatarView === "video" ? "" : "hidden"}></video><canvas id="avatarVideoCanvas" class="avatar-video-canvas" ${activeAvatarView === "video" ? "" : "hidden"}></canvas>`
+                  ? `<video id="avatarVideo" class="avatar-video is-replayable" src="${escapeHtml(avatarVideoUrl)}" playsinline controls title="Click to replay the latest response" aria-label="Latest digital human response. Click to replay." ${activeAvatarView === "video" && !showIdlePortrait ? "" : "hidden"}></video><canvas id="avatarVideoCanvas" class="avatar-video-canvas" ${activeAvatarView === "video" && !showIdlePortrait ? "" : "hidden"}></canvas>`
                   : ""
               }
               <div class="avatar-render-view" id="avatarRenderView" ${activeAvatarView === "rendered" ? "" : "hidden"}>
@@ -750,9 +968,12 @@ function renderRoom() {
                   <audio id="avatarRenderAudio" preload="metadata" ${avatarAudioUrl ? `src="${escapeHtml(avatarAudioUrl)}"` : ""}></audio>
                 </div>
               </div>
-              <div class="avatar-person" aria-hidden="true" ${avatarVideoUrl ? "hidden" : ""}>
-                <div class="avatar-head"></div>
-                <div class="avatar-body"></div>
+              <div class="avatar-person ${idlePortraitUrl ? "has-portrait" : ""}" aria-hidden="true" ${showIdlePortrait ? "" : "hidden"}>
+                ${
+                  idlePortraitUrl
+                    ? `<img class="avatar-idle-portrait" src="${escapeHtml(idlePortraitUrl)}" data-full-src="${escapeHtml(fullPortraitUrl)}" data-fallback-src="${escapeHtml(fallbackPortraitUrl)}" data-load-stage="preview" alt="" loading="eager" decoding="async" fetchpriority="high" draggable="false" />`
+                    : '<div class="avatar-head"></div><div class="avatar-body"></div>'
+                }
               </div>
               <div class="generation-progress" ${generationActive ? "" : "hidden"}>
                 <div class="generation-track">
@@ -774,6 +995,10 @@ function renderRoom() {
                       ${avatarBackgrounds.map((item) => `<option value="${escapeHtml(item.id)}" ${item.id === background.id ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("")}
                     </select>
                   </label>
+                  <div class="language-switch" role="group" aria-label="Response language">
+                    <button class="${conversationLanguage === "en" ? "active" : ""}" type="button" data-conversation-language="en" aria-pressed="${conversationLanguage === "en"}">EN</button>
+                    <button class="${conversationLanguage === "zh" ? "active" : ""}" type="button" data-conversation-language="zh" aria-pressed="${conversationLanguage === "zh"}">中文</button>
+                  </div>
                   <div class="listening-panel" ${generationActive ? "hidden" : ""}>
                     <div class="listening-copy">
                       <strong>${listeningTitle}</strong>
@@ -784,7 +1009,7 @@ function renderRoom() {
                         : ""
                     }
                   </div>
-                  <span class="badge avatar-status-badge ${generationActive ? "is-generating" : ""}">${generationActive ? "Generating avatar" : "Digital human online"}</span>
+                  <span class="badge avatar-status-badge ${generationActive ? "is-generating" : ""}">${generationActive ? uiCopy.generating : uiCopy.online}</span>
                   <div class="toolbar" id="roomToolbar">
                     <button class="icon-btn ${micOn ? "" : "is-off"}" title="Toggle audio" data-action="toggle-mic">${micOn ? "Mic" : "Off"}</button>
                     <button class="icon-btn ${cameraOn ? "" : "is-off"}" title="Toggle video" data-action="toggle-camera">${cameraOn ? "Cam" : "Off"}</button>
@@ -927,9 +1152,73 @@ function bindTopbar() {
 
 function bindRoom() {
   const avatar = avatars.find((item) => item.id === currentAvatarId) || avatars[0];
+  const idlePortraitImage = document.querySelector(".avatar-idle-portrait");
+  if (idlePortraitImage) {
+    idlePortraitImage.addEventListener("error", () => {
+      const fullUrl = String(idlePortraitImage.dataset.fullSrc || "").trim();
+      const fallbackUrl = String(idlePortraitImage.dataset.fallbackSrc || "").trim();
+      const stage = idlePortraitImage.dataset.loadStage || "preview";
+      if (stage === "preview" && fullUrl) {
+        idlePortraitImage.dataset.loadStage = "full";
+        idlePortraitImage.src = fullUrl;
+        return;
+      }
+      if (!fallbackUrl || stage === "fallback") return;
+      idlePortraitImage.dataset.loadStage = "fallback";
+      idlePortraitImage.src = fallbackUrl;
+    });
+    const fullUrl = String(idlePortraitImage.dataset.fullSrc || "").trim();
+    if (fullUrl && fullUrl !== idlePortraitImage.currentSrc) {
+      const fullImage = new Image();
+      fullImage.decoding = "async";
+      fullImage.src = fullUrl;
+      const revealFullPortrait = () => {
+        if (!idlePortraitImage.isConnected || fullImage.naturalWidth < 1) return;
+        idlePortraitImage.dataset.loadStage = "full";
+        idlePortraitImage.src = fullUrl;
+      };
+      if (typeof fullImage.decode === "function") {
+        fullImage.decode().then(revealFullPortrait).catch(() => {});
+      } else {
+        fullImage.addEventListener("load", revealFullPortrait, { once: true });
+      }
+    }
+  }
   document.querySelectorAll("[data-avatar-view]").forEach((button) => {
     button.addEventListener("click", () => {
       setAvatarView(button.dataset.avatarView);
+    });
+  });
+
+  document.querySelectorAll("[data-conversation-language]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const nextLanguage = button.dataset.conversationLanguage === "zh" ? "zh" : "en";
+      if (nextLanguage === conversationLanguage) return;
+      conversationLanguage = nextLanguage;
+      document.querySelectorAll("[data-conversation-language]").forEach((item) => {
+        const isActive = item.dataset.conversationLanguage === conversationLanguage;
+        item.classList.toggle("active", isActive);
+        item.setAttribute("aria-pressed", String(isActive));
+      });
+      const listeningCopy = document.querySelector(".listening-copy strong");
+      if (listeningCopy) {
+        const zh = conversationLanguage === "zh";
+        listeningCopy.textContent = callStopped
+          ? (zh ? "已停止" : "Stopped")
+          : waitingForAvatarPlayback
+            ? (zh ? "正在播放回复" : "Playing response")
+            : avatarVideoUrl && !avatarVideoReadyForListening && !avatarVideoLoadError
+              ? (zh ? "正在加载视频" : "Loading video")
+              : avatarVideoLoadError
+                ? (zh ? "视频不可用" : "Video unavailable")
+                : (zh ? "倾听中" : "Listening");
+      }
+      const statusBadge = document.querySelector(".avatar-status-badge");
+      if (statusBadge) {
+        statusBadge.textContent = generationActive
+          ? (conversationLanguage === "zh" ? "正在生成数字人" : "Generating avatar")
+          : (conversationLanguage === "zh" ? "数字人在线" : "Digital human online");
+      }
     });
   });
 
@@ -1149,6 +1438,15 @@ async function maybeStartAutoCall() {
   startAutoCall();
 }
 
+function setAvatarPlaybackVisibility(playing) {
+  if (activeAvatarView !== "video") return;
+  const video = document.querySelector("#avatarVideo");
+  const fallbackPerson = document.querySelector(".avatar-person");
+  if (video) video.hidden = !playing;
+  if (fallbackPerson) fallbackPerson.hidden = playing;
+  if (!playing) stopAvatarVideoCanvas();
+}
+
 function bindAvatarVideoReadiness() {
   const video = document.querySelector("#avatarVideo");
   if (!video) {
@@ -1170,8 +1468,10 @@ function bindAvatarVideoReadiness() {
     waitingForAvatarPlayback = false;
     avatarVideoReadyForListening = true;
     avatarVideoLoadError = false;
+    // Keep the final frame on screen. The initial portrait must not return once
+    // a conversation video has been produced.
+    setAvatarPlaybackVisibility(true);
     autoNextAllowedAt = performance.now() + AUTO_SUBMIT_REARM_MS;
-    cameraOn = true;
     await restoreLocalPreview();
     updateListeningPanelDom();
     await maybeStartAutoCall();
@@ -1180,9 +1480,7 @@ function bindAvatarVideoReadiness() {
     avatarVideoReadyForListening = false;
     waitingForAvatarPlayback = false;
     avatarVideoLoadError = true;
-    stopAvatarVideoCanvas();
-    const fallbackPerson = document.querySelector(".avatar-person");
-    if (fallbackPerson) fallbackPerson.hidden = false;
+    setAvatarPlaybackVisibility(false);
     stopAutoCall();
     updateListeningPanelDom();
   };
@@ -1195,9 +1493,35 @@ function bindAvatarVideoReadiness() {
     video.addEventListener("canplaythrough", markReady, { once: true });
     video.addEventListener("error", markError, { once: true });
   }
-  video.addEventListener("play", () => startAvatarVideoCanvas(video));
+  video.addEventListener("play", () => {
+    waitingForAvatarPlayback = true;
+    avatarVideoReadyForListening = false;
+    avatarVideoLoadError = false;
+    stopAutoCall();
+    pauseAvatarMediaExcept(video);
+    setAvatarPlaybackVisibility(true);
+    startAvatarVideoCanvas(video);
+    updateListeningPanelDom();
+  });
   video.addEventListener("pause", () => stopAvatarVideoCanvas({ keepFrame: true }));
-  video.addEventListener("ended", markEnded, { once: true });
+  video.addEventListener("ended", markEnded);
+  video.addEventListener("click", () => {
+    if (!video.ended) return;
+    waitingForAvatarPlayback = true;
+    avatarVideoReadyForListening = false;
+    avatarVideoLoadError = false;
+    stopAutoCall();
+    pauseAvatarMediaExcept(video);
+    video.currentTime = 0;
+    setAvatarPlaybackVisibility(true);
+    video.play().catch(() => {
+      waitingForAvatarPlayback = false;
+      avatarVideoReadyForListening = true;
+      updateListeningPanelDom();
+      maybeStartAutoCall();
+    });
+    updateListeningPanelDom();
+  });
 }
 
 function stopAvatarVideoCanvas(options = {}) {
@@ -1603,6 +1927,10 @@ async function stopConversation(options = {}) {
     currentUploadController.abort();
     currentUploadController = null;
   }
+  if (avatarVideoDownloadController) {
+    avatarVideoDownloadController.abort();
+    avatarVideoDownloadController = null;
+  }
   const jobToCancel = activeJobId;
   activeJobId = "";
   if (generationPollTimer) clearInterval(generationPollTimer);
@@ -1770,6 +2098,7 @@ function setAvatarView(view) {
   activeAvatarView = view === "rendered" ? "rendered" : "video";
   const video = document.querySelector("#avatarVideo");
   const videoCanvas = document.querySelector("#avatarVideoCanvas");
+  const fallbackPerson = document.querySelector(".avatar-person");
   const renderView = document.querySelector("#avatarRenderView");
   const toolbar = document.querySelector("#roomToolbar");
   const controlCluster = document.querySelector(".room-control-cluster");
@@ -1780,11 +2109,13 @@ function setAvatarView(view) {
     button.classList.toggle("active", active);
     button.setAttribute("aria-selected", String(active));
   });
+  const showIdlePortrait = shouldShowAvatarIdlePortrait();
   if (video) {
-    video.hidden = activeAvatarView !== "video";
+    video.hidden = activeAvatarView !== "video" || showIdlePortrait;
     if (activeAvatarView !== "video") video.pause();
   }
-  if (videoCanvas) videoCanvas.hidden = activeAvatarView !== "video";
+  if (videoCanvas) videoCanvas.hidden = activeAvatarView !== "video" || showIdlePortrait;
+  if (fallbackPerson) fallbackPerson.hidden = !showIdlePortrait;
   if (renderView) renderView.hidden = activeAvatarView !== "rendered";
   if (toolbar) toolbar.hidden = activeAvatarView === "rendered";
   if (controlCluster) controlCluster.hidden = false;
@@ -1807,6 +2138,15 @@ async function loadAvatarRenderView() {
     if (notice) {
       notice.hidden = false;
       notice.textContent = "Generate an avatar reply first, then open 3D Render.";
+    }
+    return;
+  }
+  try {
+    await loadAvatarRenderModules();
+  } catch (error) {
+    if (notice) {
+      notice.hidden = false;
+      notice.textContent = `3D Render failed to load: ${error.message || error}`;
     }
     return;
   }
@@ -2088,17 +2428,23 @@ function getRenderCameraPayload() {
   const offset = new THREE.Vector3().subVectors(position, target);
   const distance = Math.max(offset.length(), 1e-6);
   const direction = offset.clone().normalize();
+  const centerOffset = avatarViewerState.centerOffset || [0, 0, 0];
   return {
     position: [position.x, position.y, position.z],
     target: [target.x, target.y, target.z],
     up: [up.x, up.y, up.z],
     direction: [direction.x, direction.y, direction.z],
     radius_norm: Math.min(2.5, Math.max(0.55, distance / Math.max(avatarViewerState.defaultCameraDistance, 1e-6))),
-    base_radius: 1.0,
+    base_radius: Math.max(avatarViewerState.defaultCameraDistance, 1e-6),
+    export_target: [
+      target.x + Number(centerOffset[0] || 0),
+      target.y + Number(centerOffset[1] || 0),
+      target.z + Number(centerOffset[2] || 0),
+    ],
     fov: 20,
     near: avatarViewerState.camera.near,
     far: avatarViewerState.camera.far,
-    center_offset: avatarViewerState.centerOffset,
+    center_offset: centerOffset,
   };
 }
 
@@ -2144,7 +2490,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = RENDER_FRAME_TIME
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { ...options, signal: controller.signal });
+    return await fetch(boothPath(url), { ...options, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
@@ -2287,12 +2633,14 @@ async function startRecording(options = {}) {
     }
   }
   micOn = true;
-  cameraOn = true;
   cameraStream.getAudioTracks().forEach((track) => {
     track.enabled = true;
   });
+  recordingCameraEnabled = Boolean(
+    cameraOn && cameraStream.getVideoTracks().some((track) => track.readyState === "live")
+  );
   cameraStream.getVideoTracks().forEach((track) => {
-    track.enabled = true;
+    track.enabled = recordingCameraEnabled;
   });
   clearCurrentRecordingPreview();
   recordedChunks = [];
@@ -2392,7 +2740,7 @@ async function sendTalk() {
     autoNextAllowedAt = performance.now() + AUTO_SUBMIT_REARM_MS;
     return;
   }
-  if (videoBlob.size < MIN_RECORDING_VIDEO_BYTES) {
+  if (recordingCameraEnabled && videoBlob.size < MIN_RECORDING_VIDEO_BYTES) {
     if (replyBox) replyBox.textContent = "Camera recording was empty. Please try again with the camera on.";
     recordedChunks = [];
     recordedVideoBlob = null;
@@ -2408,15 +2756,18 @@ async function sendTalk() {
     form.append("avatarId", avatar.avatarId || currentAvatarId);
     form.append("ttsSpeakerId", avatar.ttsSpeakerId || "6224");
     form.append("background", currentAvatarBackgroundId);
+    form.append("language", conversationLanguage);
     form.append("text", text);
     if (recordedAudioFile) {
       form.append("audio", recordedAudioFile, recordedAudioFile.name);
     }
-    form.append("video", videoBlob, `3depb-video-${Date.now()}.webm`);
+    if (recordingCameraEnabled) {
+      form.append("video", videoBlob, `3depb-video-${Date.now()}.webm`);
+    }
     setGenerationProgress(18, "Uploading media");
     currentUploadController = new AbortController();
     const session = getSession();
-    const rawResponse = await fetch("/api/avatar/respond", {
+    const rawResponse = await fetch(boothPath("/api/avatar/respond"), {
       method: "POST",
       credentials: "same-origin",
       headers: isGuestSession(session) ? { "X-Guest-Id": session.id, "X-Guest-Name": session.username || "Guest" } : {},
@@ -2424,7 +2775,7 @@ async function sendTalk() {
       signal: currentUploadController.signal,
     });
     currentUploadController = null;
-    const response = await rawResponse.json().catch(() => ({}));
+    const response = normalizeBoothPayload(await rawResponse.json().catch(() => ({})));
     if (!rawResponse.ok) {
       throw new Error(response.error || "Avatar generation failed");
     }
@@ -2494,24 +2845,34 @@ function showGenerationWarnings(payload) {
 async function pollAvatarJob(jobId) {
   if (generationPollTimer) clearInterval(generationPollTimer);
   activeJobId = jobId;
+  let finished = false;
   const tick = async () => {
+    if (finished) return;
     try {
       const response = await apiFetch(`/api/avatar/jobs/${encodeURIComponent(jobId)}`);
       showGenerationWarnings(response);
-      applyPartialAvatarResult(response);
-      setGenerationProgress(response.progress || generationProgress, response.stageLabel || response.stage || "Running", true);
+      // Server-side 100% means the artifact exists. The UI reserves the last
+      // five percent for downloading and decoding the complete video locally.
+      const serverProgress = Math.min(95, Number(response.progress) || generationProgress);
+      const serverStatus = response.status === "done"
+        ? "Preparing complete video"
+        : (response.stageLabel || response.stage || "Running");
+      setGenerationProgress(serverProgress, serverStatus, true);
       currentRunId = response.runId || currentRunId;
-      if (response.status === "done" || response.videoUrl) {
+      if (response.status === "done") {
+        finished = true;
         clearInterval(generationPollTimer);
         generationPollTimer = null;
         activeJobId = "";
-        applyAvatarResult(response);
+        await applyAvatarResult(response);
       } else if (response.status === "failed") {
+        finished = true;
         clearInterval(generationPollTimer);
         generationPollTimer = null;
         activeJobId = "";
         throw new Error(response.error || "Avatar generation failed");
       } else if (response.status === "cancelled") {
+        finished = true;
         clearInterval(generationPollTimer);
         generationPollTimer = null;
         activeJobId = "";
@@ -2521,6 +2882,7 @@ async function pollAvatarJob(jobId) {
         if (replyBox) replyBox.textContent = currentReplyText;
       }
     } catch (err) {
+      finished = true;
       clearInterval(generationPollTimer);
       generationPollTimer = null;
       activeJobId = "";
@@ -2531,7 +2893,9 @@ async function pollAvatarJob(jobId) {
     }
   };
   await tick();
-  generationPollTimer = setInterval(tick, 2000);
+  if (!finished) {
+    generationPollTimer = setInterval(tick, 2000);
+  }
 }
 
 function applyPartialAvatarResult(response) {
@@ -2548,9 +2912,118 @@ function applyPartialAvatarResult(response) {
   }
 }
 
+function releaseAvatarVideoObjectUrl() {
+  if (!avatarVideoObjectUrl) return;
+  URL.revokeObjectURL(avatarVideoObjectUrl);
+  avatarVideoObjectUrl = "";
+}
+
+function waitForCompleteAvatarVideoDecode(url, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const video = document.createElement("video");
+    video.preload = "auto";
+    video.muted = true;
+    video.playsInline = true;
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      video.removeEventListener("loadeddata", ready);
+      video.removeEventListener("canplay", ready);
+      video.removeEventListener("error", failed);
+    };
+    const ready = () => {
+      if (settled || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const failed = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("The complete avatar video was downloaded but could not be decoded."));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Timed out while decoding the complete avatar video."));
+    }, timeoutMs);
+    video.addEventListener("loadeddata", ready);
+    video.addEventListener("canplay", ready);
+    video.addEventListener("error", failed);
+    video.src = url;
+    video.load();
+  });
+}
+
+async function downloadCompleteAvatarVideo(url) {
+  if (!url) throw new Error("The avatar job completed without a video file.");
+  if (avatarVideoDownloadController) avatarVideoDownloadController.abort();
+  const controller = new AbortController();
+  avatarVideoDownloadController = controller;
+  const timeout = setTimeout(() => controller.abort(), 120000);
+  let objectUrl = "";
+  try {
+    setGenerationProgress(96, "Downloading complete video", true);
+    const response = await fetch(boothPath(url), {
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`Complete video download failed with HTTP ${response.status}.`);
+    }
+    const contentLength = Number(response.headers.get("content-length")) || 0;
+    if (contentLength > 128 * 1024 * 1024) {
+      throw new Error("The generated video is too large to preload safely.");
+    }
+    let blob;
+    if (response.body?.getReader) {
+      const reader = response.body.getReader();
+      const chunks = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        if (received > 128 * 1024 * 1024) {
+          await reader.cancel();
+          throw new Error("The generated video is too large to preload safely.");
+        }
+        const fraction = contentLength ? Math.min(1, received / contentLength) : 0.5;
+        setGenerationProgress(96 + fraction * 3, "Downloading complete video", true);
+      }
+      blob = new Blob(chunks, { type: response.headers.get("content-type") || "video/mp4" });
+    } else {
+      blob = await response.blob();
+      setGenerationProgress(99, "Decoding complete video", true);
+    }
+    if (!blob.size) throw new Error("The generated video file is empty.");
+    objectUrl = URL.createObjectURL(blob);
+    setGenerationProgress(99, "Decoding complete video", true);
+    await waitForCompleteAvatarVideoDecode(objectUrl);
+    return objectUrl;
+  } catch (error) {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    if (error?.name === "AbortError") {
+      throw new Error("Complete video download was stopped or timed out.");
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    if (avatarVideoDownloadController === controller) {
+      avatarVideoDownloadController = null;
+    }
+  }
+}
+
 async function applyAvatarResult(response) {
-  setGenerationProgress(100, "Avatar ready");
-  avatarVideoUrl = response.videoUrl || "";
+  const preparedVideoUrl = await downloadCompleteAvatarVideo(response.videoUrl || "");
+  releaseAvatarVideoObjectUrl();
+  avatarVideoObjectUrl = preparedVideoUrl;
+  avatarVideoUrl = preparedVideoUrl;
   waitingForAvatarPlayback = Boolean(avatarVideoUrl);
   avatarVideoReadyForListening = !avatarVideoUrl;
   avatarVideoLoadError = false;
@@ -2568,6 +3041,14 @@ async function applyAvatarResult(response) {
   if (isGuestSession()) {
     addGuestConversation(historyItem);
   }
+  // Let the bar visibly reach completion before atomically swapping the old
+  // reply for the fully downloaded and decoded video.
+  generationActive = true;
+  generationProgress = 100;
+  generationStatus = "Complete video ready";
+  updateGenerationProgressDom();
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  stopGenerationProgress("Ready", 0);
   renderRoom();
   scheduleLocalPreviewRestore();
   await loadConversations();
@@ -2581,6 +3062,9 @@ async function applyAvatarResult(response) {
         video.play().catch(() => {
           waitingForAvatarPlayback = false;
           avatarVideoReadyForListening = true;
+          // Autoplay may be blocked, but the latest response must remain visible
+          // and available for a user-initiated replay.
+          setAvatarPlaybackVisibility(true);
           updateListeningPanelDom();
           maybeStartAutoCall();
         });
@@ -2589,10 +3073,7 @@ async function applyAvatarResult(response) {
       waitingForAvatarPlayback = false;
     }
   });
-  setTimeout(() => {
-    stopGenerationProgress("Ready", 0);
-    updateListeningPanelDom();
-  }, 1200);
+  updateListeningPanelDom();
 }
 
 function buildHistoryItemFromResponse(response) {
@@ -2704,6 +3185,10 @@ function updateGenerationProgressDom() {
   const wrap = document.querySelector(".generation-progress");
   const listening = document.querySelector(".listening-panel");
   const badge = document.querySelector(".avatar-status-badge");
+  const caption = document.querySelector(".avatar-caption");
+  if (caption) {
+    caption.hidden = generationActive || activeAvatarView === "rendered" || !(currentSubtitleText || currentReplyText);
+  }
   if (badge) {
     badge.textContent = generationActive ? "Generating avatar" : "Digital human online";
     badge.classList.toggle("is-generating", generationActive);
@@ -2786,7 +3271,7 @@ function renderHistoryVideos(item) {
 function historyUserVideoUrl(item) {
   if (item.userVideoUrl) return item.userVideoUrl;
   if (!item.id) return "";
-  return `/outputs/3depb_uploads/${encodeURIComponent(item.id)}/input_video.webm`;
+  return boothPath(`/outputs/3depb_uploads/${encodeURIComponent(item.id)}/input_video.webm`);
 }
 
 async function clearHistory() {
@@ -2903,6 +3388,8 @@ function openAvatarSelectionModal(options = {}) {
   avatarSelectionPrompted = true;
   const finish = (avatarId) => {
     currentAvatarId = avatarId;
+    const selectedAvatar = avatars.find((item) => item.id === avatarId) || avatars[0];
+    preloadRoomVisualAssets(selectedAvatar);
     wrap.remove();
     resolve(avatarId);
   };
@@ -3680,12 +4167,12 @@ function bindBackgroundAdmin() {
 async function uploadDigitalHumanImage(avatarId, file) {
   const form = new FormData();
   form.append("image", file, file.name);
-  const response = await fetch(`/api/digital_humans/${encodeURIComponent(avatarId)}/image`, {
+  const response = await fetch(boothPath(`/api/digital_humans/${encodeURIComponent(avatarId)}/image`), {
     method: "POST",
     credentials: "same-origin",
     body: form
   });
-  const payload = await response.json().catch(() => ({}));
+  const payload = normalizeBoothPayload(await response.json().catch(() => ({})));
   if (!response.ok) throw new Error(payload.error || "Image upload failed");
   return payload;
 }

@@ -142,7 +142,7 @@ requires the separately published runtime assets.
 | --- | --- |
 | Operating system | Ubuntu 20.04/22.04 or a compatible Linux distribution |
 | Python | Python 3 for most workers; Python 3.8 for AvaMERG |
-| GPU | NVIDIA H200 and A100 are supported and recommended; RTX 4090 24 GB is supported for inference with reduced resolution/concurrency when necessary |
+| GPU | 32 GB VRAM minimum for the unmodified full model chain when stages run sequentially; 40-48 GB or more recommended for resident workers |
 | Container runtime | Apptainer or Singularity with NVIDIA GPU support |
 | System tools | Git, Git LFS, curl, build tools, FFmpeg/FFprobe, Python venv support |
 | Storage | Allow substantial space for checkpoints, the Gaussian container, caches, and outputs |
@@ -152,7 +152,8 @@ Install the basic Ubuntu packages:
 ```bash
 sudo apt-get update
 sudo apt-get install -y \
-  git git-lfs curl build-essential ffmpeg \
+  git git-lfs curl build-essential ffmpeg zstd \
+  libegl1 libegl-mesa0 libgles2 \
   python3 python3-dev python3-venv python3-pip
 git lfs install
 ```
@@ -161,8 +162,13 @@ Install the NVIDIA driver, CUDA runtime, and Apptainer separately according to
 your host. Confirm that `nvidia-smi` and `apptainer exec --nv ...` can access the
 GPU before starting the rendering worker. Full 3D Gaussian rendering cannot run
 on CPU. Other NVIDIA GPUs should provide CUDA compute capability 8.0 or newer
-and at least 24 GB VRAM; allow approximately 140 GB for environments, models,
+and at least 32 GB VRAM for the unmodified models; allow approximately 140 GB for environments, models,
 caches, and outputs.
+
+For the selected RunPod Community RTX A6000 target, use the container-native
+`AVATAR_EXECUTION_MODE=direct` workflow instead of nested Apptainer. See
+[RunPod A6000 deployment](docs/DEPLOY_RUNPOD.md). The generic Ubuntu/Alibaba
+path remains documented in [Low-Cost GPU Cloud Deployment](docs/DEPLOY_ALIYUN.md).
 
 ### 1. Clone the repository
 
@@ -210,15 +216,17 @@ other large runtime files are distributed through the
 GitHub Release rather than Git:
 
 ```bash
-bash scripts/download_runtime_assets.sh
+# Review THIRD_PARTY_LICENSES.md first, then acknowledge the mixed model licenses.
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 bash scripts/download_runtime_assets.sh
 ```
 
-The script downloads all archive parts, verifies their SHA-256 checksums,
-extracts them into the expected paths, and rebuilds missing Python environments.
-To restore assets without building environments, use:
+The script downloads all archive parts, verifies their SHA-256 checksums, and
+extracts them into the expected paths. Environment rebuilding is a separate,
+potentially long GPU-host phase by default. To combine both phases explicitly:
 
 ```bash
-AVATAR_RUNTIME_REBUILD_VENVS=0 bash scripts/download_runtime_assets.sh
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 AVATAR_RUNTIME_REBUILD_VENVS=1 \
+  bash scripts/download_runtime_assets.sh
 ```
 
 ### 3. Build or repair the Python environments
@@ -242,6 +250,8 @@ If Python 3.8 is not on `PATH`, specify both interpreters explicitly:
 
 ```bash
 AVATAR_PYTHON3=/usr/bin/python3 \
+AVATAR_PYTHON310=/usr/bin/python3.10 \
+AVATAR_PYTHON39=/usr/bin/python3.9 \
 AVATAR_PYTHON38=/usr/bin/python3.8 \
   bash scripts/rebuild_runtime_venvs.sh
 ```
@@ -257,10 +267,11 @@ export AVATAR_FFPROBE=/usr/bin/ffprobe
 export DEPB_FFMPEG=/usr/bin/ffmpeg
 ```
 
-If the repository is outside `/scratch`, expose its absolute path to Apptainer:
+The launcher exposes the repository path to Apptainer automatically. If other
+assets live elsewhere, add those mounts through `APPTAINER_FLAGS`:
 
 ```bash
-export APPTAINER_FLAGS="--nv -B $AVATAR_SYSTEM_ROOT:$AVATAR_SYSTEM_ROOT"
+export APPTAINER_FLAGS="--nv -B /external/assets:/external/assets"
 ```
 
 See [Reproduction Setup](docs/REPRODUCTION_SETUP.md) for the full checkpoint
@@ -331,6 +342,13 @@ bash scripts/avatar.sh worker tts
 bash scripts/avatar.sh worker deeptalk
 bash scripts/avatar.sh worker gaussian
 ```
+
+The full AvaMERG checkpoint occupies about 31 GB by itself. On a 32 GB GPU,
+do not keep all five workers resident. Leave the workers stopped and run
+`bash scripts/run_example.sh`; the pipeline falls back to one subprocess per
+stage, releases each model before the next stage, and still executes every
+model. A 40-48 GB GPU is recommended when Booth latency requires the workers
+to remain resident concurrently.
 
 Check the services after startup:
 

@@ -52,4 +52,4 @@ shims until the service scripts, Web jobs, and resume flows are verified.
 
 Path configuration is centralized through `AVATAR_SYSTEM_ROOT` and
 `${PROJECT_ROOT}` expansion in `src/avatar_system/pipeline/config.py`. The
-default remains `/scratch/e1554543/avatar_system_full`.
+default is detected from the checked-out repository location.

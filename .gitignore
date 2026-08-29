@@ -30,6 +30,7 @@ runtime/release_assets/
 # App-local generated state
 apps/booth/data/
 apps/booth/recordings/
+apps/booth/exports/
 
 # Integration-local generated outputs and environments
 integrations/avamerg/.avamerg38/

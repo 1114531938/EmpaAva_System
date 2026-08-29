@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any, Dict
 
 
+DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PROJECT_ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(DEFAULT_PROJECT_ROOT))).expanduser().resolve()
+
+
 def https_context():
     try:
         import certifi
@@ -244,6 +248,12 @@ def run_frontend(frontend_py: str, text: str) -> str:
             stderr=subprocess.PIPE,
             text=True,
             check=True,
+            # The bundled virtualenv lives inside the project tree. Newer NLTK
+            # versions therefore treat its third-party ``regex`` package as a
+            # current-working-directory import and block it on Python 3.10.
+            # The frontend resolves assets relative to __file__, so launch it
+            # from the system temp directory without disabling the NLTK guard.
+            cwd=tempfile.gettempdir(),
         )
     finally:
         Path(temp_input).unlink(missing_ok=True)
@@ -264,7 +274,7 @@ def main():
     parser.add_argument(
         "--frontend_py",
         type=str,
-        default="/scratch/e1554543/avatar_system_full/integrations/emotivoice/frontend.py",
+        default=str(PROJECT_ROOT / "integrations" / "emotivoice" / "frontend.py"),
         help="EmotiVoice frontend.py 路径",
     )
     parser.add_argument(

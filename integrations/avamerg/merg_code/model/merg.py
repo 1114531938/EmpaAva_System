@@ -79,7 +79,15 @@ class MERGModel(nn.Module):
         )
         print(f"Initializing language decoder from {self.vicuna_ckpt_path} ...")
 
-        self.llama_model = LlamaForCausalLM.from_pretrained(self.vicuna_ckpt_path)
+        load_kwargs = {}
+        if os.environ.get("AVAMERG_DTYPE", "fp32").strip().lower() in {
+            "fp16", "float16", "half"
+        }:
+            load_kwargs["torch_dtype"] = torch.float16
+        self.llama_model = LlamaForCausalLM.from_pretrained(
+            self.vicuna_ckpt_path,
+            **load_kwargs,
+        )
 
         peft_config = LoraConfig(
             task_type=TaskType.CAUSAL_LM,
@@ -137,6 +145,11 @@ class MERGModel(nn.Module):
             if num_utts == 0:
                 input_video_embs = self._zero_modal_embs(0)
                 video_llama_atts = torch.zeros((0,), dtype=torch.long, device=self.device)
+            elif not bool(self.args.get("video_enabled", True)):
+                input_video_embs = self._zero_modal_embs(num_utts)
+                video_llama_atts = torch.ones(
+                    input_video_embs.size()[:-1], dtype=torch.long
+                ).to(self.device)
             elif not all(os.path.exists(p) for p in video_paths):
                 logging.warning(
                     f"Missing video files for dia_id={dia_ids[i]}, fallback to zero video embeddings."
@@ -179,6 +192,11 @@ class MERGModel(nn.Module):
             if num_utts == 0:
                 input_audio_embs = self._zero_modal_embs(0)
                 audio_llama_atts = torch.zeros((0,), dtype=torch.long, device=self.device)
+            elif not bool(self.args.get("audio_enabled", True)):
+                input_audio_embs = self._zero_modal_embs(num_utts)
+                audio_llama_atts = torch.ones(
+                    input_audio_embs.size()[:-1], dtype=torch.long
+                ).to(self.device)
             elif not all(os.path.exists(p) for p in audio_paths):
                 logging.warning(
                     f"Missing audio files for dia_id={dia_ids[i]}, fallback to zero audio embeddings."

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="${AVATAR_SYSTEM_ROOT:-/scratch/e1554543/avatar_system_full}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${AVATAR_SYSTEM_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 PYTHON="${AVATAR_PYTHON:-$ROOT/runtime/cache/venvs/web/bin/python}"
 CONTAINER="${AVATAR_CONTAINER:-$ROOT/runtime/containers/gaussianav_jammy}"
 
@@ -23,8 +24,12 @@ common_env() {
   export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$ROOT/runtime/cache/xdg}"
   export MODELSCOPE_CACHE="${MODELSCOPE_CACHE:-$ROOT/runtime/cache/modelscope}"
   export NLTK_DATA="${NLTK_DATA:-$ROOT/runtime/cache/nltk_data}"
-  export AVATAR_FFMPEG="${AVATAR_FFMPEG:-$ROOT/runtime/cache/bin/ffmpeg}"
-  export AVATAR_FFPROBE="${AVATAR_FFPROBE:-$ROOT/runtime/cache/bin/ffprobe}"
+  local ffmpeg_default="$ROOT/runtime/cache/bin/ffmpeg"
+  local ffprobe_default="$ROOT/runtime/cache/bin/ffprobe"
+  [[ -x /usr/bin/ffmpeg ]] && ffmpeg_default=/usr/bin/ffmpeg
+  [[ -x /usr/bin/ffprobe ]] && ffprobe_default=/usr/bin/ffprobe
+  export AVATAR_FFMPEG="${AVATAR_FFMPEG:-$ffmpeg_default}"
+  export AVATAR_FFPROBE="${AVATAR_FFPROBE:-$ffprobe_default}"
   export DEPB_FFMPEG="${DEPB_FFMPEG:-$AVATAR_FFMPEG}"
   export TMPDIR="${TMPDIR:-$ROOT/runtime/tmp}"
   export PATH="$ROOT/runtime/cache/bin:$PATH"
@@ -52,7 +57,10 @@ run_booth() {
 }
 
 run_agent() {
-  local input_wav="$ROOT/integrations/perception/data/demo_wavs/sample_dialog_02.wav"
+  local input_wav="$ROOT/examples/inputs/sample.wav"
+  if [[ ! -f "$input_wav" ]]; then
+    input_wav="$ROOT/integrations/perception/data/demo_wavs/sample_dialog_02.wav"
+  fi
   local avatar_id="306"
   if [[ $# -gt 0 && "$1" != --* ]]; then input_wav="$1"; shift; fi
   if [[ $# -gt 0 && "$1" != --* ]]; then avatar_id="$1"; shift; fi
@@ -98,13 +106,30 @@ ensure_booth_workers() {
   fi
 }
 
-container_exec() {
+runtime_exec() {
   local cmd="$1"
-  local flags="${APPTAINER_FLAGS:---nv}"
-  exec apptainer exec $flags \
-    -B /scratch:/scratch,/home/svu:/home/svu \
-    "$CONTAINER" \
-    bash -lc "$cmd"
+  case "${AVATAR_EXECUTION_MODE:-apptainer}" in
+    direct)
+      # RunPod Pods are already containers and do not support nesting the
+      # original Apptainer runtime reliably. Their per-worker virtualenvs still
+      # preserve the versioned Python/CUDA dependency boundaries.
+      exec bash -lc "$cmd"
+      ;;
+    apptainer)
+      local -a flags=(--nv)
+      if [[ -n "${APPTAINER_FLAGS:-}" ]]; then
+        read -r -a flags <<<"$APPTAINER_FLAGS"
+      fi
+      exec apptainer exec "${flags[@]}" \
+        -B "$ROOT:$ROOT" \
+        "$CONTAINER" \
+        bash -lc "$cmd"
+      ;;
+    *)
+      echo "Unsupported AVATAR_EXECUTION_MODE=${AVATAR_EXECUTION_MODE:-}; expected apptainer or direct" >&2
+      exit 2
+      ;;
+  esac
 }
 
 run_worker() {
@@ -113,20 +138,31 @@ run_worker() {
   common_env
   case "$kind" in
     tts)
-      container_exec "cd '$ROOT/integrations/emotivoice' && '$ROOT/integrations/emotivoice/.EmotiVoice/bin/python' tts_worker.py --host '${TTS_WORKER_HOST:-127.0.0.1}' --port '${TTS_WORKER_PORT:-8788}' --logdir prompt_tts_open_source_joint --config_folder config/joint --checkpoint g_00140000 $*"
+      export PYTHONPATH="$ROOT/src:${PYTHONPATH:-}"
+      export QWEN_TTS_MODEL="${QWEN_TTS_MODEL:-Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice}"
+      export QWEN_TTS_TORCH_SITE_PACKAGES="${QWEN_TTS_TORCH_SITE_PACKAGES:-$ROOT/runtime/cache/venvs/perception/lib/python3.10/site-packages}"
+      cd "$ROOT/integrations/qwen3_tts"
+      exec "$ROOT/runtime/cache/venvs/qwen3_tts/bin/python" qwen_tts_worker.py \
+        --host "${TTS_WORKER_HOST:-127.0.0.1}" \
+        --port "${TTS_WORKER_PORT:-8788}" \
+        --model "$QWEN_TTS_MODEL" "$@"
       ;;
     avamerg)
-      container_exec "export PYTHONPATH='$ROOT/integrations/avamerg/merg_code:$ROOT/integrations/avamerg':\$PYTHONPATH; cd '$ROOT/integrations/avamerg' && '$ROOT/integrations/avamerg/.avamerg38/bin/python' avamerg_worker.py --host '${AVAMERG_WORKER_HOST:-127.0.0.1}' --port '${AVAMERG_WORKER_PORT:-8789}' $*"
+      runtime_exec "export PYTHONPATH='$ROOT/integrations/avamerg/merg_code:$ROOT/integrations/avamerg':\$PYTHONPATH; cd '$ROOT/integrations/avamerg' && '$ROOT/integrations/avamerg/.avamerg38/bin/python' avamerg_worker.py --host '${AVAMERG_WORKER_HOST:-127.0.0.1}' --port '${AVAMERG_WORKER_PORT:-8789}' $*"
       ;;
     deeptalk)
       cd "$ROOT/integrations/deeptalk/DEEPTalk"
       exec "$ROOT/runtime/cache/venvs/deeptalk/bin/python" deeptalk_worker.py --host "${DEEPTALK_WORKER_HOST:-127.0.0.1}" --port "${DEEPTALK_WORKER_PORT:-8790}" "$@"
       ;;
     perception)
-      container_exec "cd '$ROOT/integrations/perception' && '$ROOT/runtime/cache/venvs/perception/bin/python' scripts/perception_worker.py --host '${PERCEPTION_WORKER_HOST:-127.0.0.1}' --port '${PERCEPTION_WORKER_PORT:-8791}' --model '${PERCEPTION_WORKER_MODEL:-small}' --ser_model '${PERCEPTION_WORKER_SER_MODEL:-iic/emotion2vec_plus_seed}' $*"
+      local ser_model="${PERCEPTION_WORKER_SER_MODEL:-$ROOT/runtime/cache/modelscope/models/iic/emotion2vec_plus_seed}"
+      if [[ ! -d "$ser_model" ]]; then
+        ser_model="iic/emotion2vec_plus_seed"
+      fi
+      runtime_exec "cd '$ROOT/integrations/perception' && '$ROOT/runtime/cache/venvs/perception/bin/python' scripts/perception_worker.py --host '${PERCEPTION_WORKER_HOST:-127.0.0.1}' --port '${PERCEPTION_WORKER_PORT:-8791}' --model '${PERCEPTION_WORKER_MODEL:-small}' --ser_model '$ser_model' $*"
       ;;
     gaussian)
-      container_exec "export PYTHONPATH='$ROOT/integrations/gaussian_avatar:$ROOT/src':\$PYTHONPATH; cd '$ROOT/integrations/gaussian_avatar' && '$ROOT/integrations/gaussian_avatar/.GSavatar_glibc/bin/python' gaussian_render_worker.py --host '${GAUSSIAN_RENDER_WORKER_HOST:-127.0.0.1}' --port '${GAUSSIAN_RENDER_WORKER_PORT:-8792}' $*"
+      runtime_exec "export PYTHONPATH='$ROOT/integrations/gaussian_avatar:$ROOT/src':\$PYTHONPATH; cd '$ROOT/integrations/gaussian_avatar' && '$ROOT/integrations/gaussian_avatar/.GSavatar_glibc/bin/python' gaussian_render_worker.py --host '${GAUSSIAN_RENDER_WORKER_HOST:-127.0.0.1}' --port '${GAUSSIAN_RENDER_WORKER_PORT:-8792}' $*"
       ;;
     *)
       usage
@@ -161,17 +197,28 @@ service_stop_pid() {
   if service_is_running "$pid_file"; then
     local pid
     pid="$(cat "$pid_file")"
-    echo "[service] stopping $name pid=$pid"
-    kill "$pid" 2>/dev/null || true
+    local pgid=""
+    pgid="$(ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')"
+    echo "[service] stopping $name pid=$pid${pgid:+ pgid=$pgid}"
+    if [[ "$pgid" =~ ^[0-9]+$ && "$pgid" == "$pid" ]]; then
+      kill -TERM -- "-$pgid" 2>/dev/null || true
+    else
+      kill "$pid" 2>/dev/null || true
+    fi
     for _ in $(seq 1 20); do
-      if ! kill -0 "$pid" 2>/dev/null; then
+      if [[ "$pgid" =~ ^[0-9]+$ && "$pgid" == "$pid" ]]; then
+        kill -0 -- "-$pgid" 2>/dev/null || break
+      elif ! kill -0 "$pid" 2>/dev/null; then
         break
       fi
       sleep 0.5
     done
-    if kill -0 "$pid" 2>/dev/null; then
+    if [[ "$pgid" =~ ^[0-9]+$ && "$pgid" == "$pid" ]] && kill -0 -- "-$pgid" 2>/dev/null; then
+      echo "[service] force stopping $name process group pgid=$pgid"
+      kill -KILL -- "-$pgid" 2>/dev/null || true
+    elif kill -0 "$pid" 2>/dev/null; then
       echo "[service] force stopping $name pid=$pid"
-      kill -9 "$pid" 2>/dev/null || true
+      kill -KILL "$pid" 2>/dev/null || true
     fi
   fi
   rm -f "$pid_file"
@@ -220,7 +267,11 @@ service_start_bg() {
   fi
 
   echo "[service] starting $name"
-  nohup "$@" >"$log_file" 2>&1 &
+  if command -v setsid >/dev/null 2>&1; then
+    nohup setsid "$@" >"$log_file" 2>&1 &
+  else
+    nohup "$@" >"$log_file" 2>&1 &
+  fi
   echo "$!" >"$pid_file"
   service_wait_for_url "$name" "$url" "$timeout"
   echo "[service] $name ready pid=$(cat "$pid_file")"

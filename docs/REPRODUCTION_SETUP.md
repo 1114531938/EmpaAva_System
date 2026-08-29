@@ -1,6 +1,6 @@
 # Reproduction Setup on a New Server
 
-This document is the migration checklist for running `avatar_system_full` on a
+This document is the migration checklist for running `EmpaAva_System` on a
 new experiment server after cloning from GitHub.
 
 Important: GitHub contains the source code, UI assets, scripts, and docs. It
@@ -17,29 +17,40 @@ server, restore it after cloning:
 
 ```bash
 cd "$AVATAR_SYSTEM_ROOT"
-bash scripts/download_runtime_assets.sh
+python3 scripts/preflight_migration.py --mode source
+# Review THIRD_PARTY_LICENSES.md before acknowledging the mixed model licenses.
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 bash scripts/download_runtime_assets.sh
 ```
 
 By default the script downloads GitHub Release assets from:
 
 ```text
-repo: 1114531938/avatar-system-full
+repo: 1114531938/EmpaAva_System
 tag:  runtime-assets-2026-07-01
 ```
 
 Override these if a newer Release is published:
 
 ```bash
-export AVATAR_RUNTIME_REPO=1114531938/avatar-system-full
+export AVATAR_RUNTIME_REPO=1114531938/EmpaAva_System
 export AVATAR_RUNTIME_RELEASE_TAG=runtime-assets-2026-07-01
-export AVATAR_RUNTIME_ASSET_PREFIX=avatar-system-full-runtime-assets
-bash scripts/download_runtime_assets.sh
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 bash scripts/download_runtime_assets.sh
+```
+
+The release is hosted in `EmpaAva_System`, but its split archives retain the
+legacy `avatar-system-full-runtime-assets` filename. The downloader detects all
+archive prefixes from the signed checksum list instead of guessing the name.
+To verify only the small release metadata without downloading the archives:
+
+```bash
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 AVATAR_RUNTIME_VERIFY_RELEASE_ONLY=1 \
+  bash scripts/download_runtime_assets.sh
 ```
 
 The restore script verifies `sha256sums.txt`, extracts the split `tar.zst`
-archive into the repository root, checks the required model/container/avatar
-paths for the 7862 Booth stack and workers 8788-8792, and then rebuilds missing
-Python virtual environments by default.
+archive into the repository root, and checks the required model/container/avatar
+paths for the 7862 Booth stack and workers 8788-8792. It does not rebuild Python
+environments by default, keeping the long download and build phases separate.
 
 The July 1 runtime Release currently has a base archive plus
 `avatar-system-full-runtime-assets-patch1`. The download script uses
@@ -47,13 +58,15 @@ The July 1 runtime Release currently has a base archive plus
 force an older checksum file:
 
 ```bash
-AVATAR_RUNTIME_SHA_FILE=sha256sums.txt bash scripts/download_runtime_assets.sh
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 AVATAR_RUNTIME_SHA_FILE=sha256sums.txt \
+  bash scripts/download_runtime_assets.sh
 ```
 
-To restore only the Release assets and skip venv creation:
+To combine asset restoration and venv creation explicitly:
 
 ```bash
-AVATAR_RUNTIME_REBUILD_VENVS=0 bash scripts/download_runtime_assets.sh
+AVATAR_ACCEPT_RUNTIME_LICENSES=1 AVATAR_RUNTIME_REBUILD_VENVS=1 \
+  bash scripts/download_runtime_assets.sh
 ```
 
 To rebuild environments later:
@@ -65,7 +78,7 @@ bash scripts/rebuild_runtime_venvs.sh
 To publish the runtime bundle from the original server:
 
 ```bash
-cd /scratch/e1554543/avatar_system_full
+cd /opt/empaava
 export GH_TOKEN=...   # GitHub token with repo contents/release permission
 bash scripts/publish_runtime_assets.sh
 ```
@@ -90,14 +103,14 @@ On the original server, the repository remote is:
 
 ```bash
 git remote -v
-# origin ssh://git@ssh.github.com:443/1114531938/avatar-system-full.git
+# origin https://github.com/1114531938/EmpaAva_System.git
 ```
 
 Before moving to another server, the source tree should be clean after commit
 and push:
 
 ```bash
-cd /scratch/e1554543/avatar_system_full
+cd /opt/empaava
 git fetch origin --prune
 git status --short --branch
 git log --oneline --decorate --left-right --cherry-pick main...origin/main
@@ -125,12 +138,12 @@ git status --porcelain=v1 --ignored=matching
 
 ## 2. Clone on the New Server
 
-Choose the new installation directory first. The examples below use the same
-path as the current machine:
+Choose a stable installation directory first. The examples below use
+`/opt/empaava`:
 
 ```bash
-export AVATAR_SYSTEM_ROOT=/scratch/e1554543/avatar_system_full
-git clone ssh://git@ssh.github.com:443/1114531938/avatar-system-full.git "$AVATAR_SYSTEM_ROOT"
+export AVATAR_SYSTEM_ROOT=/opt/empaava
+git clone https://github.com/1114531938/EmpaAva_System.git "$AVATAR_SYSTEM_ROOT"
 cd "$AVATAR_SYSTEM_ROOT"
 ```
 
@@ -138,7 +151,7 @@ If the new server uses a different path, set these variables in every shell or
 service that starts the system:
 
 ```bash
-export AVATAR_SYSTEM_ROOT=/your/path/avatar_system_full
+export AVATAR_SYSTEM_ROOT=/your/path/EmpaAva_System
 export PROJECT_ROOT="$AVATAR_SYSTEM_ROOT"
 ```
 
@@ -152,9 +165,9 @@ chmod 600 config/runtime.env
 Edit at least these values if the path or API provider differs:
 
 ```text
-AVATAR_SYSTEM_ROOT=/your/path/avatar_system_full
-PROJECT_ROOT=/your/path/avatar_system_full
-DEPB_ROOT=/your/path/avatar_system_full/apps/booth
+AVATAR_SYSTEM_ROOT=/your/path/EmpaAva_System
+PROJECT_ROOT=/your/path/EmpaAva_System
+DEPB_ROOT=/your/path/EmpaAva_System/apps/booth
 OPENAI_API_KEY=
 OPENAI_BASE_URL=https://openrouter.ai/api/v1
 LLM_MODEL=liquid/lfm-2.5-1.2b-instruct:free
@@ -170,12 +183,16 @@ set +a
 
 ## 3. System Packages
 
-Install these outside Python:
+Install these outside Python. The runtime builder requires Python 3.10 for the
+main services, Python 3.9 for DEEPTalk, and Python 3.8 for AvaMERG, all with
+`venv` support. Override their command paths when necessary:
 
 ```bash
 # Ubuntu example
 sudo apt-get update
-sudo apt-get install -y git curl build-essential ffmpeg python3-venv python3-dev
+sudo apt-get install -y \
+  git curl build-essential ffmpeg zstd python3-venv python3-dev \
+  libegl1 libegl-mesa0 libgles2
 ```
 
 For the full GPU pipeline, the server also needs:
@@ -221,11 +238,14 @@ Create or repair all runtime Python environments with:
 bash scripts/rebuild_runtime_venvs.sh
 ```
 
-The script uses `python3` for web, perception, DEEPTalk, EmotiVoice, and
-GaussianAvatar, and `python3.8` for AvaMERG. Override interpreters when needed:
+The script uses Python 3.10 for web, perception, EmotiVoice, and GaussianAvatar,
+Python 3.9 for DEEPTalk, and Python 3.8 for AvaMERG. Override interpreters when
+needed:
 
 ```bash
-AVATAR_PYTHON3=/usr/bin/python3 AVATAR_PYTHON38=/usr/bin/python3.8 \
+AVATAR_PYTHON310=/usr/bin/python3.10 \
+AVATAR_PYTHON39=/usr/bin/python3.9 \
+AVATAR_PYTHON38=/usr/bin/python3.8 \
   bash scripts/rebuild_runtime_venvs.sh
 ```
 
@@ -233,6 +253,13 @@ To recreate existing environments from scratch:
 
 ```bash
 AVATAR_REBUILD_VENVS_FORCE=1 bash scripts/rebuild_runtime_venvs.sh
+```
+
+Before starting services, verify that host and container environments can
+actually import their CUDA dependencies:
+
+```bash
+bash scripts/verify_runtime_imports.sh
 ```
 
 If binary CUDA packages fail, recreate each environment with the exact PyTorch
@@ -283,13 +310,13 @@ The script runs containerized workers with:
 
 ```bash
 apptainer exec --nv \
-  -B /scratch:/scratch,/home/svu:/home/svu \
+  -B "$AVATAR_SYSTEM_ROOT:$AVATAR_SYSTEM_ROOT" \
   "$AVATAR_SYSTEM_ROOT/runtime/containers/gaussianav_jammy" \
   bash -lc "..."
 ```
 
-If the new server does not have `/scratch` or `/home/svu`, set a compatible
-bind string:
+The launcher binds the current project root automatically. Add other mounts
+only when assets live outside the repository:
 
 ```bash
 export APPTAINER_FLAGS="--nv -B /your/path:/your/path"
@@ -399,14 +426,8 @@ TH-VQVAE.pth about 12M
 FER.pth      about 5.4M
 ```
 
-On the current server these are symlinks to:
-
-```text
-/scratch/e1554543/wav_to_flame/DEEPTalk_runs/repos/DEEPTalk/_downloads/DEEPTalk/
-```
-
-For a new server, either copy the real files into the expected paths or recreate
-valid symlinks to a local checkpoint directory.
+On the old server these were symlinks to files outside the repository. The
+runtime release restores real files at the expected paths on a new server.
 
 ### 6.7 Gaussian Avatar Media
 
@@ -493,7 +514,7 @@ runtime.run_root            ${PROJECT_ROOT}/runtime/outputs
 If you move the repository, do not edit many files by hand first. Prefer:
 
 ```bash
-export AVATAR_SYSTEM_ROOT=/new/path/avatar_system_full
+export AVATAR_SYSTEM_ROOT=/new/path/EmpaAva_System
 export PROJECT_ROOT="$AVATAR_SYSTEM_ROOT"
 ```
 
@@ -528,6 +549,16 @@ Start the full Booth stack. By default it auto-starts workers:
 
 ```bash
 bash scripts/avatar.sh booth
+```
+
+This resident-worker mode requires more than 32 GB VRAM in the current model
+set. AvaMERG alone uses about 31 GB. On a 32 GB GPU, use the sequential full
+pipeline instead; it executes the same stages without keeping all workers in
+memory at once:
+
+```bash
+bash scripts/avatar.sh service booth stop || true
+DEPB_AUTO_START_WORKERS=0 bash scripts/run_example.sh
 ```
 
 Or start workers manually:
@@ -622,11 +653,10 @@ ls -lh runtime/cache/xdg/whisper/small.pt
 ls -lh runtime/cache/modelscope/models/iic/emotion2vec_plus_seed/model.pt
 ```
 
-If the container cannot see the project path, adjust Apptainer binds:
+If the container needs an asset outside the project path, add that bind:
 
 ```bash
-export APPTAINER_FLAGS="--nv -B $AVATAR_SYSTEM_ROOT:$AVATAR_SYSTEM_ROOT"
+export APPTAINER_FLAGS="--nv -B /external/assets:/external/assets"
 ```
 
-If the new server uses a different root outside `/scratch`, this is usually the
-first thing to fix.
+The project root itself is bound automatically by the launchers.

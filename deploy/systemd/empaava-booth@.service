@@ -1,0 +1,22 @@
+[Unit]
+Description=EmpaAva Booth and GPU workers for user %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/opt/empaava
+EnvironmentFile=/etc/empaava/runtime.env
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/usr/bin/env python3.10 /opt/empaava/scripts/preflight_migration.py --mode runtime
+ExecStart=/usr/bin/bash /opt/empaava/scripts/avatar.sh booth
+Restart=on-failure
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=45
+LimitNOFILE=65536
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

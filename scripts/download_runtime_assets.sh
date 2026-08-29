@@ -6,11 +6,19 @@ ROOT="${AVATAR_SYSTEM_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 
 REPO="${AVATAR_RUNTIME_REPO:-1114531938/EmpaAva_System}"
 TAG="${AVATAR_RUNTIME_RELEASE_TAG:-runtime-assets-2026-07-01}"
-PREFIX="${AVATAR_RUNTIME_ASSET_PREFIX:-EmpaAva_System-runtime-assets}"
-PREFIXES="${AVATAR_RUNTIME_ASSET_PREFIXES:-$PREFIX EmpaAva_System-runtime-assets-patch1}"
 DOWNLOAD_DIR="${AVATAR_RUNTIME_DOWNLOAD_DIR:-$ROOT/runtime/release_assets/downloads/$TAG}"
 BASE_URL="${AVATAR_RUNTIME_BASE_URL:-https://github.com/$REPO/releases/download/$TAG}"
 SHA_FILE_NAME="${AVATAR_RUNTIME_SHA_FILE:-sha256sums.patch1.txt}"
+
+if [[ "${AVATAR_ACCEPT_RUNTIME_LICENSES:-0}" != "1" ]]; then
+  cat >&2 <<'EOF'
+Runtime assets include third-party models and components with mixed licenses.
+Review THIRD_PARTY_LICENSES.md and the licenses shipped with each component.
+If their terms permit your intended use, rerun with:
+  AVATAR_ACCEPT_RUNTIME_LICENSES=1 bash scripts/download_runtime_assets.sh
+EOF
+  exit 2
+fi
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || {
@@ -20,15 +28,21 @@ need_cmd() {
 }
 
 need_cmd curl
-need_cmd sha256sum
-need_cmd tar
-need_cmd zstd
 
 mkdir -p "$DOWNLOAD_DIR"
 cd "$DOWNLOAD_DIR"
 
+require_safe_asset_name() {
+  local name="$1"
+  if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Refusing unsafe release asset name: $name" >&2
+    exit 1
+  fi
+}
+
 download() {
   local name="$1"
+  require_safe_asset_name "$name"
   local url="$BASE_URL/$name"
   if [[ -s "$name" ]]; then
     echo "Using existing $name"
@@ -60,8 +74,35 @@ else
   rm -f runtime_assets_manifest.txt
 fi
 
+if [[ -n "${AVATAR_RUNTIME_ASSET_PREFIXES:-}" ]]; then
+  read -r -a ARCHIVE_PREFIXES <<<"$AVATAR_RUNTIME_ASSET_PREFIXES"
+elif [[ -n "${AVATAR_RUNTIME_ASSET_PREFIX:-}" ]]; then
+  ARCHIVE_PREFIXES=("$AVATAR_RUNTIME_ASSET_PREFIX" "${AVATAR_RUNTIME_ASSET_PREFIX}-patch1")
+else
+  mapfile -t ARCHIVE_PREFIXES < <(
+    awk '{ name=$2; if (name ~ /\.tar\.zst\.part-[0-9]+$/) { sub(/\.tar\.zst\.part-[0-9]+$/, "", name); print name } }' \
+      sha256sums.txt | sort -u
+  )
+fi
+
+if [[ "${#ARCHIVE_PREFIXES[@]}" -eq 0 ]]; then
+  echo "No split runtime archives were listed in $SHA_FILE_NAME" >&2
+  exit 1
+fi
+
+echo "Runtime archive prefixes found: ${ARCHIVE_PREFIXES[*]}"
+if [[ "${AVATAR_RUNTIME_VERIFY_RELEASE_ONLY:-0}" == "1" ]]; then
+  echo "Release metadata verified; skipping archive download by request."
+  exit 0
+fi
+
+need_cmd sha256sum
+need_cmd tar
+need_cmd zstd
+
 archives_found=0
-for archive_prefix in $PREFIXES; do
+for archive_prefix in "${ARCHIVE_PREFIXES[@]}"; do
+  require_safe_asset_name "$archive_prefix"
   mapfile -t PARTS < <(awk -v p="$archive_prefix.tar.zst.part-" 'index($2, p) == 1 {print $2}' sha256sums.txt | sort)
   if [[ "${#PARTS[@]}" -eq 0 ]]; then
     echo "No archive parts named $archive_prefix.tar.zst.part-* found in sha256sums.txt; skipping"
@@ -70,10 +111,11 @@ for archive_prefix in $PREFIXES; do
   archives_found=1
 
   for part in "${PARTS[@]}"; do
+    require_safe_asset_name "$part"
     if [[ -s "$part" ]] && grep -F "  $part" sha256sums.txt | sha256sum -c - >/dev/null 2>&1; then
       echo "Checksum already OK: $part"
     else
-      rm -f "$part"
+      rm -f -- "$part"
       download "$part"
     fi
   done
@@ -86,11 +128,24 @@ for archive_prefix in $PREFIXES; do
 done
 
 if [[ "$archives_found" -eq 0 ]]; then
-  echo "No runtime archive parts found in sha256sums.txt for prefixes: $PREFIXES" >&2
+  echo "No runtime archive parts found in sha256sums.txt for prefixes: ${ARCHIVE_PREFIXES[*]}" >&2
   exit 1
 fi
 
 chmod +x "$ROOT/runtime/cache/bin/ffmpeg" "$ROOT/runtime/cache/bin/ffprobe" 2>/dev/null || true
+
+# The release stores the licensed FLAME files under the VHAP tree.  Older
+# Vanda snapshots left absolute /scratch symlinks in GaussianAvatar, which
+# break after migration.  Keep real destination files if a bundle provides
+# them, otherwise create portable relative links to the restored copies.
+FLAME_LINK_DIR="$ROOT/integrations/gaussian_avatar/flame_model/assets/flame"
+mkdir -p "$FLAME_LINK_DIR"
+for flame_file in flame2023.pkl FLAME_masks.pkl; do
+  flame_link="$FLAME_LINK_DIR/$flame_file"
+  if [[ -L "$flame_link" || ! -e "$flame_link" ]]; then
+    ln -sfn "../../../../vhap/asset/flame/$flame_file" "$flame_link"
+  fi
+done
 
 REQUIRED_PATHS=(
   "runtime/containers/gaussianav_jammy"
@@ -122,6 +177,8 @@ REQUIRED_PATHS=(
   "integrations/gaussian_avatar/media/306/point_cloud.ply"
   "integrations/gaussian_avatar/media/306/flame_param.npz"
   "integrations/gaussian_avatar/flame_model/assets"
+  "integrations/gaussian_avatar/flame_model/assets/flame/flame2023.pkl"
+  "integrations/gaussian_avatar/flame_model/assets/flame/FLAME_masks.pkl"
   "integrations/gaussian_avatar/submodules/diff-gaussian-rasterization"
   "integrations/gaussian_avatar/submodules/diff-gaussian-rasterization/cuda_rasterizer/rasterizer_impl.h"
   "integrations/gaussian_avatar/submodules/simple-knn"
@@ -145,7 +202,7 @@ if [[ "$missing" -ne 0 ]]; then
   exit 1
 fi
 
-REBUILD_VENVS="${AVATAR_RUNTIME_REBUILD_VENVS:-auto}"
+REBUILD_VENVS="${AVATAR_RUNTIME_REBUILD_VENVS:-0}"
 VENV_PATHS=(
   "runtime/cache/venvs/web/bin/python"
   "runtime/cache/venvs/perception/bin/python"
@@ -157,7 +214,10 @@ VENV_PATHS=(
 
 venv_missing=0
 for rel in "${VENV_PATHS[@]}"; do
-  if [[ ! -x "$ROOT/$rel" ]]; then
+  venv_dir="$(dirname "$(dirname "$ROOT/$rel")")"
+  marker="$venv_dir/.empaava-venv-origin"
+  if [[ ! -x "$ROOT/$rel" || ! -f "$marker" ]] || \
+     ! grep -Fxq "root=$ROOT" "$marker" 2>/dev/null; then
     venv_missing=1
   fi
 done
@@ -167,11 +227,12 @@ if [[ "$REBUILD_VENVS" == "1" || "$REBUILD_VENVS" == "true" || "$REBUILD_VENVS" 
   echo "Rebuilding missing runtime Python environments"
   bash "$ROOT/scripts/rebuild_runtime_venvs.sh"
 elif [[ "$venv_missing" -ne 0 ]]; then
-  echo "Runtime assets are restored, but one or more Python venvs are missing." >&2
+  echo "Runtime assets are restored, but one or more Python venvs are missing, moved, or stale." >&2
   echo "Run scripts/rebuild_runtime_venvs.sh before starting the workers." >&2
 fi
 
-if ! command -v apptainer >/dev/null 2>&1 && ! command -v singularity >/dev/null 2>&1; then
+if [[ "${AVATAR_EXECUTION_MODE:-apptainer}" == "apptainer" ]] && \
+   ! command -v apptainer >/dev/null 2>&1 && ! command -v singularity >/dev/null 2>&1; then
   echo "Runtime assets are restored, but apptainer/singularity is not on PATH." >&2
   echo "Install Apptainer or load the site module before starting the Gaussian worker." >&2
 fi

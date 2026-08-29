@@ -3,7 +3,7 @@
 ## Main UI: 7861
 
 ```bash
-cd /scratch/e1554543/avatar_system_full
+cd /opt/empaava
 bash scripts/avatar.sh web
 ```
 
@@ -18,7 +18,7 @@ This starts the unified FastAPI web server.
 ## Booth / 3DEPB UI: 7862
 
 ```bash
-cd /scratch/e1554543/avatar_system_full
+cd /opt/empaava
 bash scripts/avatar.sh booth
 ```
 

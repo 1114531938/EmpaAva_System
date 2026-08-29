@@ -15,6 +15,12 @@ paths:
   json_to_emotivoice_script: ${PROJECT_ROOT}/integrations/avamerg/json_to_emotivoice_input.py
   emotivoice_output_wav_glob: ${PROJECT_ROOT}/integrations/emotivoice/outputs/prompt_tts_open_source_joint/test_audio/audio/g_00140000/*.wav
 
+  project_src: ${PROJECT_ROOT}/src
+  qwen_tts_root: ${PROJECT_ROOT}/integrations/qwen3_tts
+  qwen_tts_venv: ${PROJECT_ROOT}/runtime/cache/venvs/qwen3_tts
+  qwen_tts_torch_site_packages: ${PROJECT_ROOT}/runtime/cache/venvs/perception/lib/python3.10/site-packages
+  qwen_tts_input_dir: ${PROJECT_ROOT}/runtime/cache/qwen3_tts/input
+
   deeptalk_root: ${PROJECT_ROOT}/integrations/deeptalk/DEEPTalk
   deeptalk_venv: ${PROJECT_ROOT}/runtime/cache/venvs/deeptalk
   deeptalk_output_npy: ${PROJECT_ROOT}/integrations/deeptalk/DEEPTalk/outputs/params/1.npy
@@ -30,23 +36,38 @@ env:
   MODELSCOPE_CACHE: ${PROJECT_ROOT}/runtime/cache/modelscope
   NLTK_DATA: ${PROJECT_ROOT}/runtime/cache/nltk_data
   OPENAI_BASE_URL: https://openrouter.ai/api/v1
-  LLM_MODEL: liquid/lfm-2.5-1.2b-instruct:free
+  LLM_MODEL: nvidia/nemotron-3-super-120b-a12b:free
+
+task1_reply_mode: llm
+task1_llm_model: nvidia/nemotron-3-super-120b-a12b:free
+task1_llm_temperature: 0.65
+task1_llm_max_tokens: 360
+task1_llm_timeout: 45
 
 perception:
   model: small
   language: en
   speaker_id: user
-  ser_model: iic/emotion2vec_plus_seed
+  # Use the bundled full model. Referring to the registry id here can trigger
+  # a network lookup even when the same model is already present locally.
+  ser_model: ${PROJECT_ROOT}/runtime/cache/modelscope/models/iic/emotion2vec_plus_seed
 
 tts:
+  engine: qwen3_tts
+  model: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+  one_shot_timeout: 600
+  # Retained only for compatibility with older Booth requests and manifests.
   speaker_id: 6224
-  prompt_mode: goal
-  wrap_sos_eos: true
 
 tts_worker:
   enabled: true
   url: http://127.0.0.1:8788
-  timeout: 120
+  timeout: 240
+  startup_timeout: 240
+
+resident_workers:
+  enabled: true
+  avamerg_dtype: fp16
 
 avamerg_worker:
   enabled: true
@@ -62,6 +83,11 @@ perception_worker:
   enabled: true
   url: http://127.0.0.1:8791
   timeout: 180
+
+gaussian_worker:
+  enabled: true
+  url: http://127.0.0.1:8792
+  timeout: 600
 
 merge:
   expr_scale: 1.0

@@ -62,35 +62,72 @@ def _normalize(v: np.ndarray, fallback: np.ndarray) -> np.ndarray:
     return (v / norm).astype(np.float32)
 
 
+def _payload_vec3(payload: dict, key: str, default=None) -> np.ndarray:
+    value = payload.get(key, default)
+    if value is None:
+        raise ValueError(f"camera payload is missing {key!r}")
+    vector = np.asarray(value, dtype=np.float32)
+    if vector.shape != (3,) or not np.isfinite(vector).all():
+        raise ValueError(f"camera payload {key!r} must contain three finite numbers")
+    return vector
+
+
+def _payload_float(payload: dict, key: str, default: float) -> float:
+    value = float(payload.get(key, default))
+    if not np.isfinite(value):
+        raise ValueError(f"camera payload {key!r} must be finite")
+    return value
+
+
 def prepare_camera_from_three_payload(width: int, height: int, payload: dict):
     from utils.viewer_utils import projection_from_intrinsics
 
-    target = np.array(payload.get("export_target", [0, 0, 0]), dtype=np.float32)
-    if "direction" in payload:
-        direction = _normalize(
-            np.array(payload["direction"], dtype=np.float32),
-            np.array([0, 0, 1], dtype=np.float32),
-        )
-        base_radius = float(payload.get("base_radius", 1.0))
-        radius_norm = float(payload.get("radius_norm", 1.0))
+    if width <= 0 or height <= 0:
+        raise ValueError(f"camera image dimensions must be positive, got {width}x{height}")
+
+    center_offset = _payload_vec3(payload, "center_offset", [0, 0, 0])
+    if "export_target" in payload and "direction" in payload:
+        # Normalized browser schema. export_target is already in the original PLY
+        # coordinate system and base_radius preserves the viewer's fitted distance.
+        target = _payload_vec3(payload, "export_target")
+        direction_raw = _payload_vec3(payload, "direction")
+        direction_norm = float(np.linalg.norm(direction_raw))
+        if direction_norm < 1e-8:
+            raise ValueError("camera payload 'direction' must be non-zero")
+        direction = (direction_raw / direction_norm).astype(np.float32)
+        base_radius = _payload_float(payload, "base_radius", 1.0)
+        if base_radius <= 0:
+            raise ValueError("camera payload 'base_radius' must be positive")
+        radius_norm = _payload_float(payload, "radius_norm", 1.0)
         radius_norm = float(np.clip(radius_norm, 0.55, 2.5))
         position = target + direction * base_radius * radius_norm
     else:
-        position = np.array(payload["position"], dtype=np.float32)
-        target = np.array(payload.get("target", [0, 0, 0]), dtype=np.float32)
-    up = np.array(payload.get("up", [0, 1, 0]), dtype=np.float32)
-    fovy = float(payload.get("fov", 20.0))
-    znear = float(payload.get("near", 0.01))
-    zfar = float(payload.get("far", 10.0))
-
-    if "direction" not in payload:
-        # Legacy camera payloads used the centered frontend point cloud coordinates.
-        center_offset = np.array(payload.get("center_offset", [0, 0, 0]), dtype=np.float32)
+        # Legacy/current payloads use coordinates from a browser geometry that was
+        # centered for display. Translate both endpoints back to the original PLY.
+        position = _payload_vec3(payload, "position")
+        target = _payload_vec3(payload, "target", [0, 0, 0])
         position = position + center_offset
         target = target + center_offset
 
-    z_axis = _normalize(target - position, np.array([0, 0, -1], dtype=np.float32))
-    x_axis = _normalize(np.cross(z_axis, up), np.array([1, 0, 0], dtype=np.float32))
+    up = _payload_vec3(payload, "up", [0, 1, 0])
+    fovy = _payload_float(payload, "fov", 20.0)
+    znear = _payload_float(payload, "near", 0.01)
+    zfar = _payload_float(payload, "far", 10.0)
+    if not 1.0 <= fovy <= 120.0:
+        raise ValueError(f"camera fov must be between 1 and 120 degrees, got {fovy}")
+    if znear <= 0 or zfar <= znear:
+        raise ValueError(f"camera clipping planes are invalid: near={znear}, far={zfar}")
+
+    view_direction = target - position
+    view_norm = float(np.linalg.norm(view_direction))
+    if view_norm < 1e-8:
+        raise ValueError("camera position and target must differ")
+    z_axis = (view_direction / view_norm).astype(np.float32)
+    x_raw = np.cross(z_axis, up)
+    x_norm = float(np.linalg.norm(x_raw))
+    if x_norm < 1e-8:
+        raise ValueError("camera up vector must not be parallel to its view direction")
+    x_axis = (x_raw / x_norm).astype(np.float32)
     y_axis = _normalize(np.cross(z_axis, x_axis), np.array([0, -1, 0], dtype=np.float32))
 
     c2w = np.eye(4, dtype=np.float32)
@@ -123,6 +160,10 @@ def prepare_camera_from_three_payload(width: int, height: int, payload: dict):
     cam.world_view_transform = torch.tensor(world_view_transform).float().cuda().T
     cam.full_proj_transform = torch.tensor(full_proj_transform).float().cuda().T
     cam.camera_center = torch.tensor(position).float().cuda()
+    cam.position = position
+    cam.target = target
+    cam.znear = znear
+    cam.zfar = zfar
     return cam
 
 
@@ -164,7 +205,7 @@ def main() -> None:
     parser.add_argument("--enhanced_audio_out", default=None)
     parser.add_argument(
         "--audio_filter",
-        default="highpass=f=70,lowpass=f=7600,loudnorm=I=-16:LRA=11:TP=-1.5,aresample=48000",
+        default="highpass=f=70,lowpass=f=7600,alimiter=limit=0.891:attack=5:release=50:level=false,aresample=48000",
         help="ffmpeg audio filter used for the muxed voice; use an empty string to disable.",
     )
     parser.add_argument(
@@ -235,7 +276,7 @@ def main() -> None:
     fallback_ffmpeg = (
         project_path("runtime", "cache", "bin", "ffmpeg")
         if project_path is not None
-        else Path("/scratch/e1554543/avatar_system_full/runtime/cache/bin/ffmpeg")
+        else Path(__file__).resolve().parents[2] / "runtime" / "cache" / "bin" / "ffmpeg"
     )
     if not Path(ffmpeg).exists() and fallback_ffmpeg.exists():
         ffmpeg = str(fallback_ffmpeg)

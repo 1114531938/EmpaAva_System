@@ -7,7 +7,7 @@ from typing import Any
 import yaml
 
 
-DEFAULT_PROJECT_ROOT = Path("/scratch/e1554543/avatar_system_full")
+DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
 
 def project_root() -> Path:

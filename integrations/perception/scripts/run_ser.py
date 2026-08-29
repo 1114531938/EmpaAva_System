@@ -1,8 +1,13 @@
 import argparse
 import json
+import os
 from pathlib import Path
 
 from funasr import AutoModel
+
+
+DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(DEFAULT_PROJECT_ROOT))).expanduser().resolve()
 
 
 RAW_TO_TASK = {
@@ -89,15 +94,16 @@ def resolve_default_model_path() -> str:
     """
     candidates = [
         # 项目里已经有的本地模型目录（优先）
-        "/scratch/e1554543/avatar_system_full/integrations/perception/models/emotion2vec",
-        "/scratch/e1554543/avatar_system_full/runtime/cache/modelscope/hub/models/iic/emotion2vec_plus_seed",
-        "/scratch/e1554543/avatar_system_full/runtime/cache/modelscope/hub/iic/emotion2vec_plus_seed",
+        PROJECT_ROOT / "integrations" / "perception" / "models" / "emotion2vec",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "models" / "iic" / "emotion2vec_plus_seed",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "hub" / "models" / "iic" / "emotion2vec_plus_seed",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "hub" / "iic" / "emotion2vec_plus_seed",
     ]
 
     for p in candidates:
         try:
             if Path(p).exists():
-                return p
+                return str(p)
         except PermissionError:
             continue
 

@@ -1,8 +1,13 @@
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
+
+
+DEFAULT_PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PROJECT_ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(DEFAULT_PROJECT_ROOT))).expanduser().resolve()
 
 
 def load_json(p):
@@ -16,15 +21,15 @@ def resolve_default_ser_model_path() -> str:
     如果本地缓存里没有，就退回远程模型名。
     """
     candidates = [
-        "/scratch/e1554543/avatar_system_full/runtime/cache/modelscope/models/iic/emotion2vec_plus_seed",
-        "/scratch/e1554543/avatar_system_full/runtime/cache/modelscope/hub/models/iic/emotion2vec_plus_seed",
-        "/scratch/e1554543/avatar_system_full/runtime/cache/modelscope/hub/iic/emotion2vec_plus_seed",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "models" / "iic" / "emotion2vec_plus_seed",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "hub" / "models" / "iic" / "emotion2vec_plus_seed",
+        PROJECT_ROOT / "runtime" / "cache" / "modelscope" / "hub" / "iic" / "emotion2vec_plus_seed",
     ]
 
     for p in candidates:
         try:
             if Path(p).exists():
-                return p
+                return str(p)
         except PermissionError:
             continue
 

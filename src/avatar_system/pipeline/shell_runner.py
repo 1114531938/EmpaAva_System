@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import glob
 import os
+import re
 import shlex
 import subprocess
 from datetime import datetime
@@ -21,9 +22,31 @@ def _append_log(log_file: Optional[str], text: str) -> None:
         f.write(text)
 
 
+def _redact_secrets(text: str) -> str:
+    """Keep credentials out of command logs and raised exceptions."""
+    secret_names = (
+        "OPENAI_API_KEY",
+        "CLOUDFLARE_TUNNEL_TOKEN",
+    )
+    redacted = text
+    for name in secret_names:
+        redacted = re.sub(
+            rf"(?i)({re.escape(name)}\s*=\s*)(?:'[^']*'|\"[^\"]*\"|[^\s;]+)",
+            rf"\1<redacted>",
+            redacted,
+        )
+    redacted = re.sub(
+        r"(?i)(Authorization\s*:\s*Bearer\s+)[^\s'\"]+",
+        r"\1<redacted>",
+        redacted,
+    )
+    return redacted
+
+
 def run_bash(command: str, log_file: Optional[str] = None, check: bool = True) -> Tuple[int, str, str]:
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    _append_log(log_file, f"\n\n========== [{timestamp}] ==========\n$ {command}\n\n")
+    safe_command = _redact_secrets(command)
+    _append_log(log_file, f"\n\n========== [{timestamp}] ==========\n$ {safe_command}\n\n")
 
     proc = subprocess.Popen(
         ["bash", "-lc", command],
@@ -46,7 +69,7 @@ def run_bash(command: str, log_file: Optional[str] = None, check: bool = True) -
     if check and proc.returncode != 0:
         raise RuntimeError(
             f"Command failed with code {proc.returncode}\n"
-            f"Command: {command}\n\n"
+            f"Command: {safe_command}\n\n"
             f"OUTPUT:\n{output}"
         )
 
@@ -56,6 +79,9 @@ def run_bash(command: str, log_file: Optional[str] = None, check: bool = True) -
 def build_apptainer_exec_command(command: str, image: str) -> str:
     q = shlex.quote
     flags = os.environ.get("APPTAINER_FLAGS", "--nv")
+    default_root = Path(__file__).resolve().parents[3]
+    project_root = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(default_root))).expanduser().resolve()
+    project_bind = f"{project_root}:{project_root}"
     thread_limited_command = (
         "export OMP_NUM_THREADS=1; "
         "export OPENBLAS_NUM_THREADS=1; "
@@ -66,7 +92,7 @@ def build_apptainer_exec_command(command: str, image: str) -> str:
     )
     return (
         f"apptainer exec {flags} "
-        "-B /scratch:/scratch,/home/svu:/home/svu "
+        f"-B {q(project_bind)} "
         f"{q(image)} bash -lc {q(thread_limited_command)}"
     )
 
@@ -85,7 +111,7 @@ def run_bash_detached(command: str, log_file: Optional[str] = None) -> int:
     if log_file:
         _ensure_parent(log_file)
         with open(log_file, "a", encoding="utf-8") as f:
-            f.write(f"\n\n========== [{timestamp}] DETACHED ==========\n$ {command}\n\n")
+            f.write(f"\n\n========== [{timestamp}] DETACHED ==========\n$ {_redact_secrets(command)}\n\n")
 
     log_handle = open(log_file, "a", encoding="utf-8") if log_file else open(os.devnull, "a")
 

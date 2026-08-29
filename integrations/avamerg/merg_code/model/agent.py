@@ -66,19 +66,31 @@ class DeepSpeedAgent:
         else:
             self.device = torch.device("cpu")
 
+        requested_dtype = os.environ.get("AVAMERG_DTYPE", "fp32").strip().lower()
+        self.inference_dtype = torch.float32
+        if self.device.type == "cuda" and self.args['mode'] == 'test' and requested_dtype in {
+            "fp16", "float16", "half"
+        }:
+            self.inference_dtype = torch.float16
+            self.model = self.model.half()
         self.model = self.model.to(self.device)
+        print(f"[INFO] AvaMERG device={self.device} dtype={self.inference_dtype}")
 
         if self.args['mode'] == 'test':
             self.load_parameters(self.args['save_path'])
 
-        trainable_params = [p for p in self.model.parameters() if p.requires_grad]
-        self.optimizer = torch.optim.AdamW(
-            trainable_params,
-            lr=5e-6,
-            betas=(0.9, 0.95),
-            eps=1e-3,
-            weight_decay=1e-3
-        )
+        if self.args['mode'] == 'test':
+            self.model.requires_grad_(False)
+            self.optimizer = None
+        else:
+            trainable_params = [p for p in self.model.parameters() if p.requires_grad]
+            self.optimizer = torch.optim.AdamW(
+                trainable_params,
+                lr=5e-6,
+                betas=(0.9, 0.95),
+                eps=1e-3,
+                weight_decay=1e-3
+            )
 
         self.ds_engine = LocalEngine(self.model, self.optimizer, self.device)
 
@@ -88,7 +100,11 @@ class DeepSpeedAgent:
         If it is not writable, fall back to a user-owned path.
         If both fail, disable TensorBoard safely.
         """
-        fallback_log_path = "/scratch/e1554543/avatar_system_full/runtime/outputs/avamerg/tb_logs"
+        project_root = os.environ.get(
+            "AVATAR_SYSTEM_ROOT",
+            os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "..")),
+        )
+        fallback_log_path = os.path.join(project_root, "runtime", "outputs", "avamerg", "tb_logs")
 
         candidate_paths = []
         if self.args.get("log_path"):
@@ -119,7 +135,9 @@ class DeepSpeedAgent:
     @torch.no_grad()
     def predict(self):
         self.ds_engine.module.eval()
-        output = self.ds_engine.generate(self.args)
+        autocast_enabled = self.device.type == "cuda" and self.inference_dtype == torch.float16
+        with torch.cuda.amp.autocast(enabled=autocast_enabled, dtype=torch.float16):
+            output = self.ds_engine.generate(self.args)
         return output
 
     def train_model(self, batch, current_step=0, pbar=None):

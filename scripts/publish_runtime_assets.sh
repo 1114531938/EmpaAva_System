@@ -5,9 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="${AVATAR_SYSTEM_ROOT:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 cd "$ROOT"
 
-REPO="${AVATAR_RUNTIME_REPO:-1114531938/avatar-system-full}"
+REPO="${AVATAR_RUNTIME_REPO:-1114531938/EmpaAva_System}"
 TAG="${AVATAR_RUNTIME_RELEASE_TAG:-runtime-assets-2026-07-01}"
-PREFIX="${AVATAR_RUNTIME_ASSET_PREFIX:-avatar-system-full-runtime-assets}"
+PREFIX="${AVATAR_RUNTIME_ASSET_PREFIX:-EmpaAva_System-runtime-assets}"
 OUT_DIR="${AVATAR_RUNTIME_OUT_DIR:-$ROOT/runtime/release_assets/$TAG}"
 SPLIT_SIZE="${AVATAR_RUNTIME_SPLIT_SIZE:-500M}"
 ZSTD_LEVEL="${AVATAR_RUNTIME_ZSTD_LEVEL:-3}"
@@ -159,7 +159,7 @@ auth=(-H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json"
 
 release_json="$(curl -fsS "${auth[@]}" "$api/tags/$TAG" || true)"
 if [[ -z "$release_json" || "$(jq -r '.id // empty' <<<"$release_json")" == "" ]]; then
-  body="Runtime assets for avatar_system_full. Download with scripts/download_runtime_assets.sh. Generated from $ROOT."
+  body="Runtime assets for EmpaAva_System. Download with scripts/download_runtime_assets.sh. Generated from $ROOT."
   release_json="$(jq -n \
     --arg tag "$TAG" \
     --arg name "$TAG" \

@@ -26,7 +26,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 
-ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", "/scratch/e1554543/avatar_system_full"))
+DEFAULT_ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(DEFAULT_ROOT))).expanduser().resolve()
 WEB_ROOT = ROOT / "apps" / "web"
 STATIC_ROOT = WEB_ROOT / "static"
 OUTPUT_ROOT = ROOT / "runtime" / "outputs"
@@ -555,7 +556,7 @@ def _emotivoice_phonemes(text: str) -> str:
     apptainer_flags = os.environ.get("APPTAINER_FLAGS", "--nv")
     command = (
         f"apptainer exec {apptainer_flags} "
-        "-B /scratch:/scratch,/home/svu:/home/svu "
+        f"-B {shlex.quote(f'{ROOT}:{ROOT}')} "
         f"{shlex.quote(str(container_image))} bash -lc "
         f"{shlex.quote(inner_cmd)}"
     )
@@ -2334,7 +2335,7 @@ def start_viewer_export(run_id: str, request: ViewerExportRequest) -> JSONRespon
     apptainer_flags = os.environ.get("APPTAINER_FLAGS", "--nv")
     command = (
         f"apptainer exec {apptainer_flags} "
-        "-B /scratch:/scratch,/home/svu:/home/svu "
+        f"-B {q(f'{ROOT}:{ROOT}')} "
         f"{q(str(container_image))} bash -lc {q(inner_cmd)}"
     )
 

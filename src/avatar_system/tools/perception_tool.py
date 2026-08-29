@@ -170,7 +170,6 @@ class PerceptionTool:
         export HF_HOME={q(env_cfg["HF_HOME"])}
         export XDG_CACHE_HOME={q(env_cfg["XDG_CACHE_HOME"])}
         export MODELSCOPE_CACHE={q(env_cfg["MODELSCOPE_CACHE"])}
-        export OPENAI_API_KEY={q(os.environ.get("OPENAI_API_KEY", ""))}
         export OPENAI_BASE_URL={q(os.environ.get("OPENAI_BASE_URL", env_cfg.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")))}
         export LLM_MODEL={q(os.environ.get("LLM_MODEL", env_cfg.get("LLM_MODEL", "liquid/lfm-2.5-1.2b-instruct:free")))}
         mkdir -p "$HF_HOME" "$XDG_CACHE_HOME" "$MODELSCOPE_CACHE"

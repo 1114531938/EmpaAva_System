@@ -52,12 +52,13 @@ button {
 .login-page {
   display: grid;
   place-items: center;
-  padding: 32px;
+  padding: 24px;
   position: relative;
   isolation: isolate;
   background:
-    linear-gradient(120deg, rgba(7, 37, 32, 0.72) 0%, rgba(7, 11, 16, 0.96) 46%, rgba(17, 13, 11, 0.9) 100%),
-    linear-gradient(180deg, #08100f 0%, #070b10 100%);
+    radial-gradient(ellipse at 24% 30%, rgba(8, 91, 72, 0.32) 0%, rgba(4, 35, 32, 0.1) 35%, transparent 58%),
+    radial-gradient(ellipse at 73% 20%, rgba(31, 49, 76, 0.3) 0%, transparent 50%),
+    linear-gradient(120deg, #020b0b 0%, #071016 48%, #05080d 100%);
 }
 
 .login-page::before {
@@ -66,13 +67,13 @@ button {
   inset: 0;
   z-index: -2;
   background:
-    linear-gradient(90deg, rgba(255, 255, 255, 0.028) 1px, transparent 1px),
-    linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px);
-  background-size: 64px 64px;
-  mask-image: linear-gradient(180deg, transparent 0%, black 38%, black 68%, transparent 100%);
-  transform: perspective(1000px) rotateX(66deg) translateY(34vh) scale(1.12);
-  transform-origin: center;
-  opacity: 0.42;
+    radial-gradient(circle at 8% 28%, rgba(255, 255, 255, 0.38) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 23% 68%, rgba(106, 225, 198, 0.36) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 67% 18%, rgba(255, 255, 255, 0.28) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 82% 62%, rgba(122, 169, 255, 0.3) 0 1px, transparent 1.5px),
+    radial-gradient(circle at 92% 34%, rgba(255, 255, 255, 0.24) 0 1px, transparent 1.5px);
+  background-size: 310px 310px, 390px 390px, 270px 270px, 420px 420px, 350px 350px;
+  opacity: 0.48;
 }
 
 .login-page::after {
@@ -82,10 +83,9 @@ button {
   z-index: -1;
   pointer-events: none;
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.04), transparent 14%),
-    radial-gradient(ellipse at 50% 44%, rgba(50, 208, 164, 0.12) 0%, transparent 38%),
-    radial-gradient(ellipse at 50% 50%, transparent 0%, transparent 46%, rgba(0, 0, 0, 0.58) 86%),
-    linear-gradient(90deg, rgba(0, 0, 0, 0.38), transparent 34%, transparent 66%, rgba(0, 0, 0, 0.34));
+    radial-gradient(ellipse at 50% 48%, rgba(35, 217, 174, 0.1) 0%, transparent 36%),
+    radial-gradient(ellipse at 50% 52%, transparent 0%, transparent 42%, rgba(0, 0, 0, 0.66) 88%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 18%, rgba(0, 0, 0, 0.38));
 }
 
 .login-shell {
@@ -116,11 +116,100 @@ button {
 }
 
 .brand-stage {
-  min-height: min(680px, calc(100vh - 64px));
+  min-height: min(760px, calc(100vh - 48px));
   display: grid;
   place-items: center;
   position: relative;
   overflow: hidden;
+}
+
+.cosmic-scene {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: min(1120px, 94vw);
+  aspect-ratio: 1000 / 620;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.cosmic-halo {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(42px);
+  opacity: 0.46;
+  animation: cosmic-breathe 7s ease-in-out infinite alternate;
+}
+
+.cosmic-halo-left {
+  width: 42%;
+  height: 52%;
+  left: 10%;
+  top: 20%;
+  background: rgba(17, 174, 137, 0.18);
+}
+
+.cosmic-halo-right {
+  width: 34%;
+  height: 44%;
+  right: 12%;
+  top: 26%;
+  background: rgba(79, 117, 190, 0.14);
+  animation-delay: -3.5s;
+}
+
+.orbit-system {
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 34px 70px rgba(0, 0, 0, 0.32));
+}
+
+.orbit-line {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.orbit-line-wide {
+  stroke: rgba(65, 197, 168, 0.16);
+  stroke-width: 1.2;
+}
+
+.orbit-line-mid {
+  stroke: rgba(101, 145, 207, 0.13);
+  stroke-width: 1;
+}
+
+.orbit-line-tight {
+  stroke: rgba(89, 218, 185, 0.2);
+  stroke-width: 1;
+}
+
+.planet {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.planet-mint {
+  opacity: 0.98;
+}
+
+.planet-coral,
+.planet-blue,
+.planet-violet {
+  opacity: 0.94;
+}
+
+@keyframes cosmic-breathe {
+  from {
+    transform: scale(0.92);
+    opacity: 0.28;
+  }
+  to {
+    transform: scale(1.08);
+    opacity: 0.52;
+  }
 }
 
 .booth-visual {
@@ -155,54 +244,59 @@ button {
 
 .brand-copy {
   position: relative;
+  z-index: 2;
   text-align: center;
   display: grid;
-  gap: 20px;
+  gap: 16px;
   justify-items: center;
-  padding: 32px 0 72px;
+  padding: 10px 0 24px;
 }
 
 .brand-title {
   margin: 0;
-  font-size: clamp(46px, 4.8vw, 84px);
-  line-height: 0.98;
+  font-size: clamp(62px, 7.2vw, 104px);
+  line-height: 0.94;
   max-width: none;
   white-space: nowrap;
-  letter-spacing: 0;
+  letter-spacing: -0.055em;
+  font-weight: 850;
   text-shadow:
     0 1px 0 rgba(255, 255, 255, 0.16),
-    0 24px 70px rgba(0, 0, 0, 0.62),
-    0 0 46px rgba(111, 183, 255, 0.08);
+    0 24px 70px rgba(0, 0, 0, 0.68),
+    0 0 42px rgba(81, 218, 184, 0.12);
 }
 
 .brand-subtitle {
   margin: 0 auto;
-  max-width: 760px;
-  color: #aeb9c8;
-  font-size: 18px;
+  max-width: 680px;
+  color: #aebac7;
+  font-size: clamp(16px, 1.55vw, 21px);
   line-height: 1.65;
+  letter-spacing: 0.01em;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.68);
 }
 
 .hero-start-btn {
   position: relative;
-  min-width: min(340px, 74vw);
-  min-height: 68px;
-  margin-top: 18px;
+  min-width: min(390px, 78vw);
+  min-height: 70px;
+  margin-top: 20px;
   padding: 0 46px;
   overflow: hidden;
   color: #03130f;
   background: linear-gradient(135deg, #36ecc0 0%, #32d0a4 52%, #64bdf1 100%);
   border: 1px solid rgba(217, 255, 244, 0.58);
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow:
     0 0 0 1px rgba(50, 208, 164, 0.14),
     0 18px 48px rgba(50, 208, 164, 0.28),
     0 0 28px rgba(105, 200, 255, 0.12),
     inset 0 1px 0 rgba(255, 255, 255, 0.42);
-  font-size: 26px;
+  font-size: 25px;
   font-weight: 900;
   letter-spacing: 0;
   text-transform: uppercase;
+  transition: transform 220ms ease, box-shadow 220ms ease, filter 220ms ease;
 }
 
 .hero-start-btn::before {
@@ -224,6 +318,7 @@ button {
 
 .hero-start-btn:hover {
   transform: translateY(-2px);
+  filter: saturate(1.08) brightness(1.05);
   box-shadow:
     0 0 0 1px rgba(111, 183, 255, 0.2),
     0 24px 76px rgba(50, 208, 164, 0.42),
@@ -238,6 +333,21 @@ button {
 .hero-start-btn span {
   position: relative;
   z-index: 1;
+}
+
+.hero-start-btn:active {
+  transform: translateY(0) scale(0.99);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cosmic-halo {
+    animation: none;
+  }
+
+  .hero-start-btn,
+  .hero-start-btn::before {
+    transition: none;
+  }
 }
 
 .auth-card,
@@ -593,6 +703,10 @@ button {
   z-index: 1;
 }
 
+.video-frame video.avatar-video.is-replayable {
+  cursor: pointer;
+}
+
 .video-frame video.avatar-video.is-canvas-source {
   opacity: 0;
 }
@@ -630,6 +744,33 @@ button {
   color: #05241b;
   background: var(--accent);
   font-weight: 750;
+}
+
+.language-switch {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: rgba(8, 12, 18, 0.48);
+}
+
+.language-switch button {
+  min-width: 38px;
+  min-height: 30px;
+  border: 0;
+  border-radius: 999px;
+  padding: 0 10px;
+  color: var(--muted);
+  background: transparent;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.language-switch button.active {
+  color: #05241b;
+  background: var(--accent);
+  box-shadow: 0 0 16px rgba(50, 208, 164, 0.24);
 }
 
 .avatar-render-view {
@@ -770,6 +911,53 @@ button {
   place-items: end center;
   position: relative;
   z-index: 1;
+}
+
+.avatar-person.has-portrait {
+  position: absolute;
+  inset: 24px 18px -32px;
+  width: auto;
+  aspect-ratio: auto;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.avatar-person.has-portrait::before {
+  content: "";
+  position: absolute;
+  left: 22%;
+  right: 22%;
+  bottom: 8%;
+  height: 30%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(103, 164, 159, 0.22), rgba(12, 25, 29, 0) 70%);
+  filter: blur(24px);
+  opacity: 0.72;
+}
+
+.avatar-idle-portrait {
+  display: block;
+  position: relative;
+  z-index: 1;
+  width: min(78%, 900px);
+  height: auto;
+  max-width: none;
+  max-height: 92%;
+  object-fit: contain;
+  object-position: center bottom;
+  opacity: 0.98;
+  transform: translateY(2%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 78%, rgba(0, 0, 0, 0.92) 84%, rgba(0, 0, 0, 0.5) 92%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 78%, rgba(0, 0, 0, 0.92) 84%, rgba(0, 0, 0, 0.5) 92%, transparent 100%);
+  filter:
+    drop-shadow(0 0 1px rgba(8, 24, 27, 0.72))
+    drop-shadow(0 26px 42px rgba(0, 0, 0, 0.42))
+    saturate(0.93)
+    contrast(0.97)
+    brightness(0.98);
+  user-select: none;
 }
 
 .avatar-head {
@@ -977,6 +1165,7 @@ button {
 }
 
 .room-control-row .avatar-view-tabs,
+.room-control-row .language-switch,
 .room-control-row .listening-panel,
 .room-control-row .avatar-status-badge,
 .room-control-row .toolbar {
@@ -1667,7 +1856,7 @@ th {
   }
 
   .brand-stage {
-    min-height: 520px;
+    min-height: 560px;
   }
 
   .login-corner-btn {
@@ -1681,12 +1870,16 @@ th {
   }
 
   .brand-title {
-    font-size: clamp(30px, 7.2vw, 56px);
+    font-size: clamp(52px, 11vw, 78px);
   }
 
   .brand-subtitle {
-    font-size: 16px;
+    font-size: 15px;
     max-width: 560px;
+  }
+
+  .cosmic-scene {
+    width: min(940px, 138vw);
   }
 
   .booth-visual {
@@ -1769,6 +1962,15 @@ th {
 
   .avatar-stage {
     --avatar-control-safe: 150px;
+  }
+
+  .avatar-person.has-portrait {
+    inset: 18px 8px -24px;
+  }
+
+  .avatar-idle-portrait {
+    width: min(88%, 680px);
+    max-height: 94%;
   }
 
   .room-control-cluster {

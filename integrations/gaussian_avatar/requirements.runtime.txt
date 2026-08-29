@@ -1,0 +1,8 @@
+# Runtime additions required by GaussianAvatars' tested Linux configuration.
+# CUDA 11.7 toolkit/nvcc is also needed to compile the bundled extensions.
+--extra-index-url https://download.pytorch.org/whl/cu117
+
+torch==2.0.1+cu117
+torchvision==0.15.2+cu117
+
+-r requirements.txt

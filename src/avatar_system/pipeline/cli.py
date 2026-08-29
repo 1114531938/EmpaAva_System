@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from avatar_system.character_profiles import get_character_profile
 from avatar_system.pipeline.config import load_pipeline_config
 from avatar_system.pipeline.manifest_utils import save_json, write_manifest
 from avatar_system.pipeline.orchestrator import Orchestrator
@@ -38,22 +39,26 @@ def main():
     parser.add_argument(
         "--tts_speaker_id",
         default=None,
-        help="Override EmotiVoice speaker id from the YAML config.",
+        help="Legacy Booth speaker field; Qwen3-TTS selects the stable voice from avatar_id.",
     )
     parser.add_argument("--background", default=None, help="Optional Booth background id")
     parser.add_argument("--background_image", default=None, help="Optional Booth background image path for composited video export")
     parser.add_argument("--session_id", default=None, help="Optional Booth session id")
     parser.add_argument("--turn_id", default=None, help="Optional Booth turn id")
     parser.add_argument("--conversation_context", default=None, help="Optional JSON file with prior Booth dialogue turns")
+    parser.add_argument("--language", choices=("en", "zh"), default="en", help="Language for the digital human's spoken reply")
     args = parser.parse_args()
 
     config = load_pipeline_config(args.config)
+    config["avatar_id"] = str(args.avatar_id)
+    config["response_language"] = args.language
+    config.setdefault("perception", {})["language"] = args.language
     if args.no_llm:
         config.setdefault("perception", {})["no_llm"] = True
     if args.no_video_export:
         config.setdefault("runtime", {})["export_video"] = False
-    if args.tts_speaker_id:
-        config.setdefault("tts", {})["speaker_id"] = str(args.tts_speaker_id).strip()
+    profile = get_character_profile(args.avatar_id)
+    config.setdefault("tts", {})["speaker"] = profile["qwen_speaker"]
 
     input_wav = os.path.abspath(args.input_wav)
     if not os.path.exists(input_wav):
@@ -79,7 +84,7 @@ def main():
         prepare_only=args.prepare_only,
         launch_viewer=(not args.prepare_only),
     )
-    state.tts_speaker_id = str(config.get("tts", {}).get("speaker_id", ""))
+    state.tts_speaker_id = str(profile["qwen_speaker"])
     state.selected_avatar_id = str(args.avatar_id)
     state.selected_tts_speaker_id = state.tts_speaker_id
     state.background = args.background
@@ -87,6 +92,7 @@ def main():
     state.session_id = args.session_id
     state.turn_id = args.turn_id
     state.conversation_context_json = os.path.abspath(args.conversation_context) if args.conversation_context else None
+    state.response_language = args.language
 
     state_path = os.path.join(run_dir, "state.json")
     def save_state(s: PipelineState):

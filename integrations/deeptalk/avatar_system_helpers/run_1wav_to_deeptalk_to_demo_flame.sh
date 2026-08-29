@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# =========================
-# User paths: edit these
-# =========================
-DEEPTALK_REPO="/scratch/e1554543/DEEPTalk_runs/repos/DEEPTalk"
-GAUSS_REPO="/scratch/e1554543/avatar_system_full/integrations/gaussian_avatar"
-WAV="/scratch/e1554543/avatar_system_full/integrations/emotivoice/outputs/prompt_tts_open_source_joint/test_audio/audio/g_00140000/1.wav"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${AVATAR_SYSTEM_ROOT:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
+DEEPTALK_REPO="${DEEPTALK_REPO:-$ROOT/integrations/deeptalk}"
+GAUSS_REPO="${GAUSS_REPO:-$ROOT/integrations/gaussian_avatar}"
+WAV="${WAV:-$ROOT/integrations/emotivoice/outputs/prompt_tts_open_source_joint/test_audio/audio/g_00140000/1.wav}"
 TEMPLATE_NPZ="${GAUSS_REPO}/media/306/flame_param.npz"
 OUT_NPZ="${GAUSS_REPO}/media/306/flame_param_from_1wav_deeptalk.npz"
 
@@ -15,7 +14,7 @@ OUT_NPZ="${GAUSS_REPO}/media/306/flame_param_from_1wav_deeptalk.npz"
 #   /scratch/.../DEEPTalk/outputs/params/test.npy
 #   /scratch/.../DEEPTalk/outputs/params/1.npy
 #   /scratch/.../DEEPTalk/outputs/<something>.npz
-DEEPTALK_MOTION=""
+DEEPTALK_MOTION="${DEEPTALK_MOTION:-}"
 
 cd "${DEEPTALK_REPO}/DEEPTalk"
 python demo.py --audio_path "${WAV}"
@@ -27,7 +26,7 @@ echo "  find ${DEEPTALK_REPO}/DEEPTalk/outputs -type f | sort"
 echo
 
 # Uncomment after you confirm the actual output motion path:
-# python /scratch/e1554543/avatar_system_full/integrations/deeptalk/avatar_system_helpers/deeptalk_to_demo_flame_param.py \
+# python "$ROOT/integrations/deeptalk/avatar_system_helpers/deeptalk_to_demo_flame_param.py" \
 #   --deeptalk_motion "${DEEPTALK_MOTION}" \
 #   --template "${TEMPLATE_NPZ}" \
 #   --out "${OUT_NPZ}" \

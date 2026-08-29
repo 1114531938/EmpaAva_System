@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 import subprocess
 
+from avatar_system.character_profiles import get_character_profile
 from avatar_system.pipeline.shell_runner import run_bash_in_container
 
 
@@ -75,30 +76,57 @@ def _load_conversation_context(path: str | None) -> list[dict[str, str]]:
     return cleaned
 
 
-def _fallback_reply_from_batch(batch) -> str:
+def _response_language(config: dict | None = None, state=None) -> str:
+    state_value = getattr(state, "response_language", "") if state is not None else ""
+    config = config or {}
+    value = state_value or config.get("response_language") or config.get("perception", {}).get("language") or "en"
+    return "zh" if str(value).strip().lower() in {"zh", "zh-cn", "chinese", "中文"} else "en"
+
+
+def _utterance_is_unclear(utterance: str) -> bool:
+    compact = "".join(str(utterance or "").split())
+    if len(compact) < 2:
+        return True
+    has_kana_or_hangul = any(
+        "\u3040" <= char <= "\u30ff" or "\uac00" <= char <= "\ud7af"
+        for char in compact
+    )
+    return has_kana_or_hangul and len(compact) <= 12
+
+
+def _fallback_reply_from_batch(batch, language: str = "zh", avatar_id: str | None = None) -> str:
     utterance = _latest_user_utterance(batch)
-    if not utterance:
-        return "我刚才没有听清你的具体内容。你可以再说一遍，我会根据你说的话继续回应。"
-    if len(utterance) > 80:
-        utterance = utterance[:77].rstrip() + "..."
-    return f"我听到你刚才说：“{utterance}”。我会先陪你把这部分慢慢说清楚。"
+    language = "zh" if language == "zh" else "en"
+    profile = get_character_profile(avatar_id)
+    if not utterance or _utterance_is_unclear(utterance):
+        if language == "zh":
+            return "抱歉，我刚才没有听清。可以再说一遍吗？"
+        return "I'm sorry, I couldn't make out what you said clearly. Could you say that once more?"
+    limit = 80 if language == "zh" else 90
+    if len(utterance) > limit:
+        utterance = utterance[: limit - 3].rstrip() + "..."
+    if language == "zh":
+        dialect = profile.get("zh_dialect_code")
+        if dialect == "cantonese":
+            return f"你头先讲到「{utterance}」，听落呢件事真系令你好唔舒服。依家最困扰你嘅系边一部分？"
+        if dialect == "sichuan":
+            return f"你刚才说到“{utterance}”，听起这件事确实让你心头有点不好受。现在最恼火的是哪一部分嘛？"
+        if dialect == "shanghai":
+            return f"侬刚才讲到“{utterance}”，听起来这桩事体确实让侬蛮难受。现在最困扰侬的是哪一部分？"
+        return f"你说到“{utterance}”，听起来这事儿确实挺压在心里的。眼下最让你难受的是哪一块？"
+    return f'You mentioned "{utterance}", and it sounds like this is weighing on you. What part feels hardest right now?'
 
 
 def _english_fallback_reply_from_batch(batch) -> str:
-    utterance = _latest_user_utterance(batch)
-    if not utterance:
-        return "I did not catch the details clearly. Please say that again, and I will respond to what you share."
-    if len(utterance) > 90:
-        utterance = utterance[:87].rstrip() + "..."
-    emotion = "what you are feeling"
-    try:
-        emotion = str(batch.get("conversations", [{}])[0].get("coe", {}).get("speaker_emotion") or emotion)
-    except (AttributeError, IndexError, TypeError):
-        pass
-    return f"I hear the {emotion} in what you said: \"{utterance}\". Let's stay with that and take it one step at a time."
+    return _fallback_reply_from_batch(batch, "en")
 
 
-def _llm_english_reply_from_batch(batch, config: dict | None = None, conversation_context_path: str | None = None) -> tuple[str, str]:
+def _llm_reply_from_batch(
+    batch,
+    config: dict | None = None,
+    conversation_context_path: str | None = None,
+    language: str = "en",
+) -> tuple[str, str]:
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         return "", "OPENAI_API_KEY is not configured"
@@ -111,7 +139,7 @@ def _llm_english_reply_from_batch(batch, config: dict | None = None, conversatio
     model = (
         os.environ.get("TASK1_LLM_MODEL")
         or os.environ.get("LLM_MODEL")
-        or str(config.get("task1_llm_model") or "gpt-4o-mini")
+        or str(config.get("task1_llm_model") or "nvidia/nemotron-3-super-120b-a12b:free")
     )
     base_url = (
         os.environ.get("OPENAI_BASE_URL")
@@ -129,17 +157,44 @@ def _llm_english_reply_from_batch(batch, config: dict | None = None, conversatio
         pass
 
     context_turns = _load_conversation_context(conversation_context_path)
+    language = "zh" if language == "zh" else "en"
+    profile = get_character_profile(config.get("avatar_id"))
+    identity_name = profile["name"]
+    if language == "zh":
+        system_prompt = (
+            f"你的身份是 {identity_name}，是男性数字人角色。绝对不要使用 Alex 或其他姓名，也不要临时改变身份。"
+            f"角色性格：{profile['personality_zh']}中文交流风格：{profile['reply_zh']}"
+            "你正在进行一场自然的视频通话。必须紧扣用户刚才说的具体事情，"
+            "只在有依据时点出可能的感受，并给出真诚、贴合语境的回应；如有帮助，最多问一个具体而温和的问题。"
+            "有历史对话时要自然承接，不要像每轮重新开始。避免套话，尤其不要机械使用“我听到你……”或“慢慢来”。"
+            "日常话题就正常交流，不要强行心理咨询化。使用两到三句适合口语播报的简洁中文。"
+            f"只输出用户最终会听到的{profile['zh_dialect']}中文回复，绝对不要输出分析、计划、提示词复述或写作说明。"
+            "不要提到语音识别、字幕、内部模型，也不要说自己是 AI。"
+        )
+        reply_instruction = (
+            f"请以 {identity_name} 的身份写出下一句{profile['zh_dialect']}口语回复，必须具体回应这句话。"
+        )
+    else:
+        system_prompt = (
+            f"Your identity is {identity_name}, a male digital-human character. Never call yourself Alex or adopt any other name. "
+            f"Your character style is: {profile['personality_en']} Stay recognizably in this character on every turn. "
+            "You are in a natural video call. "
+            "Respond to the concrete situation in the user's actual words. Name a likely feeling only when the words support it, "
+            "validate it without exaggerating, and, when useful, ask at most one specific gentle question. "
+            "Continue prior dialogue naturally instead of restarting each turn. Avoid stock therapy phrases, especially "
+            "'I hear the ...' and 'take it one step at a time'. For everyday topics, converse normally rather than forcing therapy. "
+            "Use two or three concise, spoken English sentences. Reply only in English. "
+            "Output only the final words the user should hear—never analysis, planning, prompt restatement, or writing notes. "
+            "Do not mention ASR, subtitles, internal models, or that you are an AI."
+        )
+        reply_instruction = (
+            f"Write {identity_name}'s next spoken reply in English. Be specific to this utterance and stay in character."
+        )
+
     messages = [
         {
             "role": "system",
-            "content": (
-                "You are the dialogue brain for a friendly digital human in a short video call. "
-                "Have a normal, direct conversation that responds to the user's actual words. "
-                "Do not use generic therapy-style templates unless the user is clearly discussing feelings. "
-                "If there is prior dialogue, naturally continue it instead of restarting. "
-                "Use one or two concise spoken sentences. "
-                "Reply in English. Do not mention ASR, subtitles, internal models, or that you are an AI."
-            ),
+            "content": system_prompt,
         }
     ]
     for turn in context_turns:
@@ -152,15 +207,17 @@ def _llm_english_reply_from_batch(batch, config: dict | None = None, conversatio
         f"User said: {utterance}\n"
         f"Detected emotion: {emotion or 'unknown'}\n"
         f"Visual/context notes: {context or 'none'}\n"
-        "Write the digital human's next spoken reply in English. Be specific to this utterance."
+        f"Selected response language: {language}\n"
+        f"{reply_instruction}"
     )
     messages.append({"role": "user", "content": user})
     payload = json.dumps(
         {
             "model": model,
             "messages": messages,
-            "temperature": float(config.get("task1_llm_temperature", 0.75)),
-            "max_tokens": int(config.get("task1_llm_max_tokens", 90)),
+            "temperature": float(config.get("task1_llm_temperature", 0.65)),
+            "max_tokens": int(config.get("task1_llm_max_tokens", 360)),
+            "reasoning": {"effort": "none", "exclude": True},
         }
     ).encode("utf-8")
     request = urllib.request.Request(
@@ -170,14 +227,14 @@ def _llm_english_reply_from_batch(batch, config: dict | None = None, conversatio
             "Content-Type": "application/json",
             "Authorization": f"Bearer {api_key}",
             "HTTP-Referer": "http://localhost",
-            "X-Title": "avatar_system_full",
+            "X-Title": "EmpaAva_System",
         },
         method="POST",
     )
     try:
         with urllib.request.urlopen(
             request,
-            timeout=float(config.get("task1_llm_timeout", 20)),
+            timeout=float(config.get("task1_llm_timeout", 45)),
             context=_https_context(),
         ) as resp:
             result = json.loads(resp.read().decode("utf-8"))
@@ -193,8 +250,25 @@ def _llm_english_reply_from_batch(batch, config: dict | None = None, conversatio
         return "", f"Malformed LLM response: {type(exc).__name__}"
     if not text or text.lower() == "none":
         return "", "LLM response did not include message content"
-    if _looks_chinese(text):
-        return "", "LLM response was Chinese; using English fallback"
+    normalized = text.lstrip().lower()
+    meta_prefixes = (
+        "we need to respond",
+        "we need respond",
+        "the user says:",
+        "the user said:",
+        "system prompt",
+        "analysis:",
+        "我们需要回应",
+        "用户说：",
+        "系统提示",
+        "分析：",
+    )
+    if normalized.startswith(meta_prefixes):
+        return "", "LLM returned internal planning instead of a user-facing reply"
+    if language == "en" and _looks_chinese(text):
+        return "", "LLM response did not follow the selected English language"
+    if language == "zh" and not _looks_chinese(text):
+        return "", "LLM response did not follow the selected Chinese language"
     return " ".join(text.split()), ""
 
 
@@ -226,11 +300,53 @@ class Task1Tool:
             return False
         return proc.returncode == 0
 
+    def _release_tts_vram(self, state) -> None:
+        """Yield all Qwen CUDA memory to AvaMERG; TTS starts it again later."""
+        worker_cfg = self.config.get("tts_worker", {})
+        if not bool(worker_cfg.get("enabled", False)):
+            return
+        log_path = os.path.join(state.log_dir, "task1.log")
+        try:
+            stopped = subprocess.run(
+                ["sudo", "-n", "systemctl", "stop", "empaava-qwen-tts.service"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=45,
+                check=False,
+            )
+            if stopped.returncode == 0:
+                message = "[qwen3_tts] stopped worker before AvaMERG to release the CUDA context"
+                os.makedirs(os.path.dirname(log_path), exist_ok=True)
+                with open(log_path, "a", encoding="utf-8") as f:
+                    f.write(message + "\n")
+                return
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            stopped = None
+
+        # Fallback for installations where the pipeline user cannot manage systemd.
+        url = str(worker_cfg.get("url", "http://127.0.0.1:8788")).rstrip("/")
+        request = urllib.request.Request(f"{url}/unload", data=b"{}", method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=30) as resp:
+                result = json.loads(resp.read().decode("utf-8"))
+            message = f"[qwen3_tts] yielded GPU memory before AvaMERG: {result}"
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            systemd_detail = stopped.stdout.strip() if stopped is not None else "systemd call failed"
+            message = (
+                f"[qwen3_tts] GPU-memory yield unavailable; continuing: {type(exc).__name__}: {exc}; "
+                f"systemd={systemd_detail}"
+            )
+        os.makedirs(os.path.dirname(log_path), exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(message + "\n")
+
     def _write_fallback_reply(self, state, out_json: str, reason: str) -> None:
         with open(state.task1_input_json, "r", encoding="utf-8") as f:
             batch = json.load(f)
 
-        reply_text = _fallback_reply_from_batch(batch)
+        language = _response_language(self.config, state)
+        reply_text = _fallback_reply_from_batch(batch, language, self.config.get("avatar_id"))
         payload = {
             "input_json": state.task1_input_json,
             "batch_preview": batch,
@@ -241,6 +357,7 @@ class Task1Tool:
                 "generated_text": reply_text,
             },
             "reply_text": reply_text,
+            "response_language": language,
             "response_emotion": batch.get("response_emotion", "warm") if isinstance(batch, dict) else "warm",
         }
         os.makedirs(os.path.dirname(out_json), exist_ok=True)
@@ -272,7 +389,6 @@ class Task1Tool:
             keys={"response_emotion", "style", "emotion", "reply_style"},
         )
 
-        fixed_chinese_reply = "谢谢你愿意和我说这些。你不用着急，想从哪里开始都可以。我会认真听你慢慢说。"
         batch = data.get("batch_preview")
         if not isinstance(batch, dict):
             try:
@@ -283,32 +399,29 @@ class Task1Tool:
 
         llm_reply = ""
         llm_error = ""
-        if _should_prefer_llm_reply(self.config):
-            llm_reply, llm_error = _llm_english_reply_from_batch(
+        language = _response_language(self.config, state)
+        utterance = _latest_user_utterance(batch)
+        if _utterance_is_unclear(utterance):
+            llm_error = "User utterance was too unclear for a grounded reply"
+        elif _should_prefer_llm_reply(self.config):
+            llm_reply, llm_error = _llm_reply_from_batch(
                 batch,
                 self.config,
                 getattr(state, "conversation_context_json", None),
+                language,
             )
 
         if llm_reply:
             reply_text = llm_reply
-        elif preferred_text and not _looks_chinese(preferred_text):
+        elif language == "en" and preferred_text and not _looks_chinese(preferred_text) and not llm_error:
             reply_text = preferred_text
-        elif reply_text == fixed_chinese_reply or _looks_chinese(reply_text or ""):
-            second_llm_reply, second_llm_error = _llm_english_reply_from_batch(
-                batch,
-                self.config,
-                getattr(state, "conversation_context_json", None),
-            )
-            if second_llm_reply:
-                reply_text = second_llm_reply
-            else:
-                llm_error = llm_error or second_llm_error
-                reply_text = _english_fallback_reply_from_batch(batch)
+        else:
+            reply_text = _fallback_reply_from_batch(batch, language, self.config.get("avatar_id"))
 
         if reply_text:
             data["reply_text"] = reply_text
             data["tts_text"] = reply_text
+            data["response_language"] = language
             if llm_reply:
                 data["llm_reply_used"] = True
             elif llm_error:
@@ -359,6 +472,16 @@ class Task1Tool:
             {
                 "input_json": state.task1_input_json,
                 "out_json": out_json,
+                "audio_path": (
+                    os.path.abspath(state.input_wav)
+                    if getattr(state, "input_wav", None) and os.path.isfile(state.input_wav)
+                    else None
+                ),
+                "video_path": (
+                    os.path.abspath(state.input_video)
+                    if getattr(state, "input_video", None) and os.path.isfile(state.input_video)
+                    else None
+                ),
             }
         ).encode("utf-8")
         request = urllib.request.Request(
@@ -381,6 +504,18 @@ class Task1Tool:
             _log(f"[avamerg_worker] output missing after infer, falling back: {out_json}")
             return False
 
+        try:
+            with open(out_json, "r", encoding="utf-8") as f:
+                worker_output = json.load(f)
+        except (OSError, json.JSONDecodeError) as exc:
+            _log(f"[avamerg_worker] output unreadable after infer: {exc}")
+            return False
+        if not worker_output.get("inference_succeeded"):
+            _log(
+                "[avamerg_worker] model inference did not succeed; "
+                f"modalities={worker_output.get('modalities')} error={worker_output.get('error')}"
+            )
+
         _log(f"[avamerg_worker] inferred via worker: {json.dumps(result, ensure_ascii=False)[:4000]}")
         return True
 
@@ -397,6 +532,9 @@ class Task1Tool:
 
         os.makedirs(out_dir, exist_ok=True)
         out_json = os.path.join(out_dir, f"{state.base_name}_task1_reply.json")
+
+        if not bool(self.config.get("resident_workers", {}).get("enabled", False)):
+            self._release_tts_vram(state)
 
         if self._try_worker(state, out_json):
             self._load_reply_state(state, out_json)

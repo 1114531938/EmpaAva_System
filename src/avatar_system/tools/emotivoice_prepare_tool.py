@@ -1,53 +1,49 @@
 from __future__ import annotations
 
+import json
 import os
-import shlex
 
-from avatar_system.pipeline.shell_runner import run_bash_in_container
+from avatar_system.character_profiles import get_character_profile
 
 
 class EmotiVoicePrepareTool:
+    """Prepare a Qwen3-TTS request while retaining the legacy stage name."""
+
     def __init__(self, config: dict):
         self.config = config
 
     def run(self, state):
-        p = self.config["paths"]
-        env_cfg = self.config["env"]
-        tts_cfg = self.config["tts"]
-
-        root = p["emotivoice_root"]
-        venv = p["emotivoice_venv"]
-        container_image = p["gaussian_container_image"]
-        input_dir = p["emotivoice_input_dir"]
-        frontend_py = p["emotivoice_frontend_py"]
-        converter_script = p["json_to_emotivoice_script"]
-        py = os.path.join(venv, "bin/python")
-
-        if not os.path.lexists(py):
-            raise FileNotFoundError(f"EmotiVoice python not found: {py}")
-
+        paths = self.config["paths"]
+        input_dir = paths["qwen_tts_input_dir"]
         os.makedirs(input_dir, exist_ok=True)
-        out_txt = os.path.join(input_dir, f"{state.base_name}_emotivoice.txt")
 
-        q = shlex.quote
-        wrap_flag = " --wrap_sos_eos" if bool(tts_cfg.get("wrap_sos_eos", True)) else ""
+        profile = get_character_profile(state.avatar_id)
+        language = "zh" if str(state.response_language).lower() == "zh" else "en"
+        speaker_key = "qwen_speaker_zh" if language == "zh" else "qwen_speaker_en"
+        speaker = profile.get(speaker_key) or profile["qwen_speaker"]
+        out_json = os.path.join(input_dir, f"{state.base_name}_qwen3_tts.json")
+        request = {
+            "schema": 1,
+            "engine": "qwen3-tts",
+            "model": self.config.get("tts", {}).get(
+                "model", "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
+            ),
+            "avatar_id": str(state.avatar_id),
+            "character": profile["name"],
+            "gender": profile["gender"],
+            "speaker": speaker,
+            "language": language,
+            "dialect": profile["zh_dialect"] if language == "zh" else "Neutral American English",
+            "style": str(state.reply_style or "warm"),
+            "text": str(state.reply_text or "").strip(),
+        }
+        if not request["text"]:
+            raise ValueError("Reply text is empty before Qwen3-TTS synthesis")
 
-        cmd = f"""
-        cd {q(root)}
-        export NLTK_DATA={q(env_cfg["NLTK_DATA"])}
-        export OPENAI_API_KEY={q(os.environ.get("OPENAI_API_KEY", ""))}
-        export OPENAI_BASE_URL={q(os.environ.get("OPENAI_BASE_URL", env_cfg.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1")))}
-        export LLM_MODEL={q(os.environ.get("LLM_MODEL", env_cfg.get("LLM_MODEL", "liquid/lfm-2.5-1.2b-instruct:free")))}
-        {q(py)} {q(converter_script)} \
-          --input_json {q(state.task1_reply_json)} \
-          --output_txt {q(out_txt)} \
-          --frontend_py {q(frontend_py)} \
-          --speaker_id {q(str(tts_cfg["speaker_id"]))} \
-          --prompt_mode {q(str(tts_cfg["prompt_mode"]))}{wrap_flag}
-        """
-        run_bash_in_container(cmd, container_image, os.path.join(state.log_dir, "emotivoice_prepare.log"))
+        with open(out_json, "w", encoding="utf-8") as handle:
+            json.dump(request, handle, ensure_ascii=False, indent=2)
 
-        if not os.path.exists(out_txt):
-            raise FileNotFoundError(f"EmotiVoice input txt not found: {out_txt}")
-
-        state.emotivoice_txt = out_txt
+        # Keep the old state field for compatibility with manifests and resume logic.
+        state.emotivoice_txt = out_json
+        state.extra.setdefault("qwen3_tts", {}).update(request)
+        state.extra["qwen3_tts"]["request_json"] = out_json

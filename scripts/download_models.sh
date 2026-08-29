@@ -9,6 +9,7 @@ if [[ "$ACCEPT" != 1 ]]; then
   echo "  bash scripts/download_models.sh --accept-licenses" >&2
   exit 2
 fi
+export AVATAR_ACCEPT_RUNTIME_LICENSES=1
 export AVATAR_RUNTIME_DOWNLOAD_DIR="${EMPAAVA_CACHE_DIR:-$ROOT/runtime/cache/downloads}/runtime-assets-2026-07-01"
 export AVATAR_RUNTIME_REBUILD_VENVS="${AVATAR_RUNTIME_REBUILD_VENVS:-0}"
 mkdir -p "$AVATAR_RUNTIME_DOWNLOAD_DIR"

@@ -36,6 +36,7 @@ class PipelineState:
     session_id: Optional[str] = None
     turn_id: Optional[str] = None
     conversation_context_json: Optional[str] = None
+    response_language: str = "en"
 
     task1_reply_json: Optional[str] = None
     reply_text: Optional[str] = None

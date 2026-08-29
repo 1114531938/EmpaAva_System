@@ -1810,17 +1810,23 @@ function getViewerCameraPayload() {
   const distance = Math.max(offset.length(), 1e-6);
   const direction = offset.clone().normalize();
   const radiusNorm = Math.min(2.5, Math.max(0.55, distance / Math.max(viewerState.defaultCameraDistance, 1e-6)));
+  const centerOffset = viewerState.centerOffset || [0, 0, 0];
   return {
     position: [position.x, position.y, position.z],
     target: [target.x, target.y, target.z],
     up: [up.x, up.y, up.z],
     direction: [direction.x, direction.y, direction.z],
     radius_norm: radiusNorm,
-    base_radius: 1.0,
+    base_radius: Math.max(viewerState.defaultCameraDistance, 1e-6),
+    export_target: [
+      target.x + Number(centerOffset[0] || 0),
+      target.y + Number(centerOffset[1] || 0),
+      target.z + Number(centerOffset[2] || 0),
+    ],
     fov: 20,
     near: viewerState.camera.near,
     far: viewerState.camera.far,
-    center_offset: viewerState.centerOffset,
+    center_offset: centerOffset,
   };
 }
 

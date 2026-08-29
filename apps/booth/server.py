@@ -16,6 +16,8 @@ import uuid
 import re
 import urllib.error
 import urllib.request
+
+mimetypes.add_type("image/webp", ".webp")
 from base64 import b64decode
 from datetime import datetime, timezone
 from email.parser import BytesParser
@@ -28,9 +30,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
-AVATAR_ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", "/scratch/e1554543/avatar_system_full"))
+DEFAULT_AVATAR_ROOT = Path(__file__).resolve().parents[2]
+AVATAR_ROOT = Path(os.environ.get("AVATAR_SYSTEM_ROOT", str(DEFAULT_AVATAR_ROOT))).expanduser().resolve()
 AVATAR_OUTPUT_ROOT = AVATAR_ROOT / "runtime" / "outputs"
 AVATAR_UPLOAD_ROOT = AVATAR_OUTPUT_ROOT / "3depb_uploads"
+CONVERSATION_CONTEXT_ROOT = AVATAR_OUTPUT_ROOT / "conversation_contexts"
 TTS_PREVIEW_ROOT = AVATAR_OUTPUT_ROOT / "tts_previews"
 GUEST_ARTIFACT_MARKER = ".guest_artifact"
 AVATAR_SCRIPT = AVATAR_ROOT / "scripts" / "avatar.sh"
@@ -45,10 +49,11 @@ SESSION_COOKIE = "depb_session"
 ITERATIONS = 180_000
 PIPELINE_TIMEOUT_SECONDS = int(os.environ.get("DEPB_PIPELINE_TIMEOUT", "1800"))
 PIPELINE_AVATAR_ID = os.environ.get("DEPB_AVATAR_ID", "306")
-PIPELINE_TTS_SPEAKER_ID = os.environ.get("DEPB_TTS_SPEAKER_ID", "6224")
+PIPELINE_TTS_SPEAKER_ID = os.environ.get("DEPB_TTS_SPEAKER_ID", "Dylan")
 PIPELINE_NO_LLM = os.environ.get("DEPB_NO_LLM", "0") == "1" or not bool(os.environ.get("OPENAI_API_KEY"))
 DEFAULT_OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
-DEFAULT_LLM_MODEL = "liquid/lfm-2.5-1.2b-instruct:free"
+DEFAULT_LLM_MODEL = "nvidia/nemotron-3-super-120b-a12b:free"
+RETIRED_LLM_MODELS = {"liquid/lfm-2.5-1.2b-instruct:free"}
 SETTINGS_LOCK = threading.Lock()
 FFMPEG_BIN = Path(os.environ.get("DEPB_FFMPEG", str(AVATAR_ROOT / "runtime" / "cache" / "bin" / "ffmpeg")))
 PIPELINE_STAGES = [
@@ -69,6 +74,8 @@ PIPELINE_STAGES = [
 PIPELINE_STAGE_LABELS = dict(PIPELINE_STAGES)
 PIPELINE_JOBS = {}
 PIPELINE_JOBS_LOCK = threading.Lock()
+TTS_PREVIEW_LOCK = threading.Lock()
+CONVERSATION_CONTEXT_LOCK = threading.Lock()
 SUBTITLE_TRANSLATION_CACHE = {}
 
 
@@ -88,6 +95,36 @@ WORKER_HEALTH_URLS = {
     "gaussian": os.environ.get("GAUSSIAN_RENDER_WORKER_URL", "http://127.0.0.1:8792").rstrip("/"),
 }
 TTS_PREVIEW_TEXT = "Hello, I am your digital human companion. I am ready to speak with you in English."
+QWEN_TTS_SPEAKERS = {
+    "Dylan": {
+        "name": "Evan Hart voice",
+        "gender": "M",
+        "description": "Warm, reliable; native Beijing profile",
+        "avatar_id": "306",
+        "dialect": "\u5317\u4eac\u8bdd",
+    },
+    "Ryan": {
+        "name": "Marco Leone voice",
+        "gender": "M",
+        "description": "Bright, energetic, naturally smiling",
+        "avatar_id": "2001",
+        "dialect": "\u7ca4\u8bed",
+    },
+    "Eric": {
+        "name": "Aria Vale voice",
+        "gender": "M",
+        "description": "Gentle, attentive; native Sichuan profile",
+        "avatar_id": "2002",
+        "dialect": "\u56db\u5ddd\u8bdd",
+    },
+    "Uncle_Fu": {
+        "name": "Darius Kane voice",
+        "gender": "M",
+        "description": "Calm, low, confident and controlled",
+        "avatar_id": "2003",
+        "dialect": "\u4e0a\u6d77\u8bdd",
+    },
+}
 AVATARS = {
     "companion": {
         "name": "Emotional Companion",
@@ -123,10 +160,15 @@ def pipeline_no_llm():
     return os.environ.get("DEPB_NO_LLM", "0") == "1" or not bool(os.environ.get("OPENAI_API_KEY", "").strip())
 
 
+def normalize_llm_model(value):
+    value = str(value or "").strip()
+    return DEFAULT_LLM_MODEL if not value or value in RETIRED_LLM_MODELS else value
+
+
 def settings_payload():
     key = os.environ.get("OPENAI_API_KEY", "").strip()
     base_url = os.environ.get("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL).strip() or DEFAULT_OPENAI_BASE_URL
-    model = os.environ.get("LLM_MODEL", DEFAULT_LLM_MODEL).strip() or DEFAULT_LLM_MODEL
+    model = normalize_llm_model(os.environ.get("LLM_MODEL"))
     return {
         "has_openai_api_key": bool(key),
         "openai_key_preview": f"{key[:8]}...{key[-4:]}" if len(key) >= 16 else "",
@@ -148,7 +190,8 @@ def load_persisted_runtime_settings():
         key = row["key"]
         value = str(row["value"] or "").strip()
         if key in {"OPENAI_API_KEY", "OPENAI_BASE_URL", "LLM_MODEL"} and value:
-            os.environ[key] = value
+            os.environ[key] = normalize_llm_model(value) if key == "LLM_MODEL" else value
+    os.environ["LLM_MODEL"] = normalize_llm_model(os.environ.get("LLM_MODEL"))
 
 
 def save_persisted_runtime_settings(api_key, base_url, model, clear_key=False):
@@ -184,7 +227,7 @@ def translate_subtitle_to_english(text):
     if not api_key:
         return ""
     base_url = os.environ.get("OPENAI_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
-    model = os.environ.get("LLM_MODEL", "liquid/lfm-2.5-1.2b-instruct:free")
+    model = os.environ.get("LLM_MODEL", DEFAULT_LLM_MODEL)
     payload = {
         "model": model,
         "messages": [
@@ -239,6 +282,24 @@ def english_subtitle_text(reply_text="", preferred_text=""):
     return ""
 
 
+def clean_response_language(value):
+    value = str(value or "").strip().lower()
+    return "zh" if value in {"zh", "zh-cn", "chinese", "中文"} else "en"
+
+
+def subtitle_text_for_language(reply_text="", preferred_text="", language="en"):
+    language = clean_response_language(language)
+    reply_text = (reply_text or "").strip()
+    preferred_text = (preferred_text or "").strip()
+    if language == "zh":
+        if preferred_text and looks_chinese_text(preferred_text):
+            return preferred_text
+        if reply_text and looks_chinese_text(reply_text):
+            return reply_text
+        return preferred_text or reply_text
+    return english_subtitle_text(reply_text, preferred_text)
+
+
 def read_task1_tts_text(path):
     if not path:
         return ""
@@ -257,6 +318,25 @@ def read_task1_tts_text(path):
             if isinstance(value, str) and value.strip():
                 return value.strip()
     return ""
+
+
+def read_json_object(path):
+    if not path:
+        return {}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def user_text_from_manifest(manifest, fallback=""):
+    perception = read_json_object((manifest or {}).get("perception_result_json"))
+    for key in ("asr_text", "transcript", "utterance", "text"):
+        value = perception.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return str(fallback or "").strip()
 
 
 def connect():
@@ -387,6 +467,71 @@ def clean_booth_background(value):
     return background if background in valid else "study"
 
 
+def conversation_session_key(user_id):
+    return hashlib.sha256(str(user_id or "guest").encode("utf-8")).hexdigest()[:32]
+
+
+def conversation_context_path(user_id):
+    return CONVERSATION_CONTEXT_ROOT / f"{conversation_session_key(user_id)}.json"
+
+
+def load_conversation_turns(user_id):
+    path = conversation_context_path(user_id)
+    with CONVERSATION_CONTEXT_LOCK:
+        data = read_json_object(path)
+    turns = data.get("turns") if isinstance(data, dict) else []
+    if not isinstance(turns, list):
+        return []
+    cleaned = []
+    for turn in turns[-8:]:
+        if not isinstance(turn, dict):
+            continue
+        user_text = str(turn.get("user") or "").strip()
+        assistant_text = str(turn.get("assistant") or "").strip()
+        if user_text or assistant_text:
+            cleaned.append(
+                {
+                    "user": user_text,
+                    "assistant": assistant_text,
+                    "language": clean_response_language(turn.get("language")),
+                    "created_at": str(turn.get("created_at") or ""),
+                }
+            )
+    return cleaned
+
+
+def write_conversation_context_snapshot(user_id, destination):
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"turns": load_conversation_turns(user_id)}
+    destination.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def append_conversation_turn(user_id, user_text, assistant_text, language):
+    user_text = str(user_text or "").strip()
+    assistant_text = str(assistant_text or "").strip()
+    if not user_text or not assistant_text:
+        return
+    CONVERSATION_CONTEXT_ROOT.mkdir(parents=True, exist_ok=True)
+    path = conversation_context_path(user_id)
+    with CONVERSATION_CONTEXT_LOCK:
+        data = read_json_object(path)
+        turns = data.get("turns") if isinstance(data, dict) else []
+        if not isinstance(turns, list):
+            turns = []
+        turns = turns[-7:] + [
+            {
+                "user": user_text,
+                "assistant": assistant_text,
+                "language": clean_response_language(language),
+                "created_at": now_iso(),
+            }
+        ]
+        temporary = path.with_suffix(f".tmp-{uuid.uuid4().hex}")
+        temporary.write_text(json.dumps({"turns": turns}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+
+
 def booth_background_image_path(background_id):
     background_id = clean_booth_background(background_id)
     item = next((bg for bg in list_booth_backgrounds() if bg["id"] == background_id), None)
@@ -440,21 +585,10 @@ def speaker_wiki_rows():
 
 
 def list_tts_speakers():
-    speaker_path = AVATAR_ROOT / "integrations" / "emotivoice" / "data" / "youdao" / "text" / "speaker2"
-    wiki = speaker_wiki_rows()
-    if not speaker_path.exists():
-        return [{"id": PIPELINE_TTS_SPEAKER_ID, "label": f"{PIPELINE_TTS_SPEAKER_ID} · voice"}]
     speakers = []
-    for line in speaker_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        speaker_id = line.strip()
-        if not speaker_id:
-            continue
-        meta = wiki.get(speaker_id, {})
-        label_parts = [speaker_id]
-        for key in ("name", "gender", "description"):
-            if meta.get(key):
-                label_parts.append(meta[key])
-        speakers.append({"id": speaker_id, "label": " · ".join(label_parts), **meta})
+    for speaker_id, meta in QWEN_TTS_SPEAKERS.items():
+        label = f"{speaker_id} · {meta['name']} · {meta['gender']} · {meta['dialect']}"
+        speakers.append({"id": speaker_id, "label": label, "engine": "qwen3-tts", **meta})
     return speakers
 
 
@@ -489,6 +623,10 @@ def save_digital_human_overrides(overrides):
             {
                 "avatar_id": avatar_id,
                 "tts_speaker_id": str(override.get("tts_speaker_id") or item["ttsSpeakerId"]),
+                "tts_engine": str(override.get("tts_engine") or item.get("ttsEngine") or "qwen3_tts"),
+                "qwen_speaker": str(override.get("qwen_speaker") or item.get("qwenSpeaker") or item["ttsSpeakerId"]),
+                "gender": str(override.get("gender") or item.get("gender") or "male"),
+                "zh_dialect": str(override.get("zh_dialect") or item.get("zhDialect") or ""),
                 "name": str(override.get("name") or item["name"]),
                 "role": str(override.get("role") or item["role"]),
                 "color": str(override.get("color") or item["color"]),
@@ -527,6 +665,10 @@ def list_digital_humans():
                     "id": avatar_id,
                     "avatarId": avatar_id,
                     "ttsSpeakerId": speaker_id,
+                    "ttsEngine": str(override.get("tts_engine") or "qwen3_tts"),
+                    "qwenSpeaker": str(override.get("qwen_speaker") or speaker_id),
+                    "gender": str(override.get("gender") or "male"),
+                    "zhDialect": str(override.get("zh_dialect") or speaker.get("dialect") or ""),
                     "name": name,
                     "role": role,
                     "speakerLabel": speaker.get("label", speaker_id),
@@ -542,6 +684,10 @@ def list_digital_humans():
                 "id": PIPELINE_AVATAR_ID,
                 "avatarId": PIPELINE_AVATAR_ID,
                 "ttsSpeakerId": PIPELINE_TTS_SPEAKER_ID,
+                "ttsEngine": "qwen3_tts",
+                "qwenSpeaker": PIPELINE_TTS_SPEAKER_ID,
+                "gender": "male",
+                "zhDialect": QWEN_TTS_SPEAKERS.get(PIPELINE_TTS_SPEAKER_ID, {}).get("dialect", ""),
                 "name": f"Avatar {PIPELINE_AVATAR_ID}",
                 "role": f"Avatar {PIPELINE_AVATAR_ID} · Voice {PIPELINE_TTS_SPEAKER_ID}",
                 "speakerLabel": f"{PIPELINE_TTS_SPEAKER_ID} · voice",
@@ -589,11 +735,11 @@ def avatar_meta(avatar_id):
 
 def conversation_payload(row):
     avatar = avatar_meta(row["avatar_id"])
-    subtitle_text = ""
+    stored_subtitle = ""
     if "subtitle_text" in row.keys():
-        subtitle_text = row["subtitle_text"] or ""
-    if not subtitle_text:
-        subtitle_text = english_subtitle_text(row["reply_text"] or "", row["reply_text"] or "")
+        stored_subtitle = row["subtitle_text"] or ""
+    language = "zh" if looks_chinese_text(stored_subtitle) else "en"
+    subtitle_text = subtitle_text_for_language(row["reply_text"] or "", stored_subtitle or row["reply_text"] or "", language)
     return {
         "id": row["id"],
         "userId": row["user_id"],
@@ -603,6 +749,7 @@ def conversation_payload(row):
         "userText": row["user_text"],
         "replyText": subtitle_text or row["reply_text"],
         "subtitleText": subtitle_text,
+        "language": language,
         "userVideoUrl": row["user_video_url"],
         "videoUrl": row["video_url"],
         "audioUrl": row["audio_url"],
@@ -1308,7 +1455,7 @@ class Handler(SimpleHTTPRequestHandler):
         text = text[:220]
         valid_speakers = {speaker["id"] for speaker in list_tts_speakers()}
         if not speaker_id or (valid_speakers and speaker_id not in valid_speakers):
-            self.send_json({"error": f"Unknown EmotiVoice speaker id: {speaker_id}"}, HTTPStatus.BAD_REQUEST)
+            self.send_json({"error": f"Unknown Qwen3-TTS speaker id: {speaker_id}"}, HTTPStatus.BAD_REQUEST)
             return
 
         try:
@@ -1321,30 +1468,37 @@ class Handler(SimpleHTTPRequestHandler):
         TTS_PREVIEW_ROOT.mkdir(parents=True, exist_ok=True)
         key = hashlib.sha1(f"{speaker_id}\n{text}".encode("utf-8")).hexdigest()[:16]
         base = TTS_PREVIEW_ROOT / f"speaker_{speaker_id}_{key}"
-        input_json = base.with_suffix(".json")
-        input_txt = base.with_suffix(".txt")
         output_wav = base.with_suffix(".wav")
-        if output_wav.exists() and output_wav.stat().st_size > 1024:
-            return self.output_url(output_wav)
 
-        payload = {
-            "reply_text": text,
-            "batch_preview": {
-                "response_emotion": "calm",
-                "conversations": [
-                    {
-                        "chain_of_empathy": {
-                            "goal_to_response": "Speak in a calm, warm, natural English voice."
-                        }
-                    }
-                ],
-            },
-        }
-        input_json.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-        self.prepare_tts_preview_input(input_json, input_txt, speaker_id)
-        self.synthesize_tts_preview(input_txt, output_wav)
-        if not output_wav.exists() or output_wav.stat().st_size <= 1024:
-            raise RuntimeError("preview audio was not created")
+        with TTS_PREVIEW_LOCK:
+            if output_wav.exists() and output_wav.stat().st_size > 1024:
+                return self.output_url(output_wav)
+
+            meta = QWEN_TTS_SPEAKERS[speaker_id]
+            language = "zh" if looks_chinese_text(text) else "en"
+            body = json.dumps(
+                {
+                    "avatar_id": meta["avatar_id"],
+                    "speaker": speaker_id,
+                    "language": language,
+                    "style": "warm",
+                    "text": text,
+                    "output_wav": str(output_wav),
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            request = urllib.request.Request(
+                f"{WORKER_HEALTH_URLS['tts'].rstrip('/')}/synthesize",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=240) as response:
+                result = json.loads(response.read().decode("utf-8"))
+            if not result.get("ok"):
+                raise RuntimeError(str(result.get("error") or result))
+            if not output_wav.exists() or output_wav.stat().st_size <= 1024:
+                raise RuntimeError("preview audio was not created")
         return self.output_url(output_wav)
 
     def prepare_tts_preview_input(self, input_json, input_txt, speaker_id):
@@ -1364,13 +1518,14 @@ class Handler(SimpleHTTPRequestHandler):
             f"--speaker_id {q(str(speaker_id))} "
             f"--prompt_mode goal --wrap_sos_eos"
         )
+        apptainer_flags = shlex.split(os.environ.get("APPTAINER_FLAGS", "--nv"))
         proc = subprocess.run(
             [
                 "apptainer",
                 "exec",
-                "--nv",
+                *apptainer_flags,
                 "-B",
-                "/scratch:/scratch,/home/svu:/home/svu",
+                f"{AVATAR_ROOT}:{AVATAR_ROOT}",
                 str(container),
                 "bash",
                 "-lc",
@@ -1386,21 +1541,68 @@ class Handler(SimpleHTTPRequestHandler):
 
     def synthesize_tts_preview(self, input_txt, output_wav):
         url = WORKER_HEALTH_URLS["tts"].rstrip("/")
-        with urllib.request.urlopen(f"{url}/health", timeout=3) as resp:
-            health = json.loads(resp.read().decode("utf-8"))
-        if not health.get("ok"):
-            raise RuntimeError(f"TTS worker unhealthy: {health}")
-        body = json.dumps({"test_file": str(input_txt), "output_wav": str(output_wav)}).encode("utf-8")
-        request = urllib.request.Request(
-            f"{url}/synthesize",
-            data=body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
+        worker_error = None
+        try:
+            with urllib.request.urlopen(f"{url}/health", timeout=3) as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+            if not health.get("ok"):
+                worker_error = RuntimeError(f"TTS worker unhealthy: {health}")
+            else:
+                body = json.dumps({"test_file": str(input_txt), "output_wav": str(output_wav)}).encode("utf-8")
+                request = urllib.request.Request(
+                    f"{url}/synthesize",
+                    data=body,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(request, timeout=120) as resp:
+                    result = json.loads(resp.read().decode("utf-8"))
+                if result.get("ok") and output_wav.exists() and output_wav.stat().st_size > 1024:
+                    return
+                worker_error = RuntimeError(str(result.get("error") or result))
+        except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+            worker_error = exc
+
+        root = AVATAR_ROOT / "integrations" / "emotivoice"
+        py = root / ".EmotiVoice" / "bin" / "python"
+        container = AVATAR_ROOT / "runtime" / "containers" / "gaussianav_jammy"
+        q = shlex.quote
+        cmd = (
+            f"cd {q(str(root))} && "
+            f"{q(str(py))} inference_am_vocoder_joint.py "
+            f"--logdir prompt_tts_open_source_joint "
+            f"--config_folder config/joint "
+            f"--checkpoint g_00140000 "
+            f"--test_file {q(str(input_txt))}"
         )
-        with urllib.request.urlopen(request, timeout=120) as resp:
-            result = json.loads(resp.read().decode("utf-8"))
-        if not result.get("ok"):
-            raise RuntimeError(str(result.get("error") or result))
+        apptainer_flags = shlex.split(os.environ.get("APPTAINER_FLAGS", "--nv"))
+        proc = subprocess.run(
+            [
+                "apptainer",
+                "exec",
+                *apptainer_flags,
+                "-B",
+                f"{AVATAR_ROOT}:{AVATAR_ROOT}",
+                str(container),
+                "bash",
+                "-lc",
+                cmd,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=240,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stdout or "EmotiVoice preview synthesis failed")[-1200:]
+            raise RuntimeError(f"{detail}; TTS worker unavailable: {worker_error}")
+
+        output_dir = root / "outputs" / "prompt_tts_open_source_joint" / "test_audio" / "audio" / "g_00140000"
+        candidates = [path for path in output_dir.glob("*.wav") if path.is_file()]
+        if not candidates:
+            raise RuntimeError(f"EmotiVoice preview output missing; TTS worker unavailable: {worker_error}")
+        latest_wav = max(candidates, key=lambda path: path.stat().st_mtime_ns)
+        shutil.copy2(latest_wav, output_wav)
 
     def handle_update_digital_human_speaker(self, avatar_id):
         if not self.require_admin():
@@ -1608,6 +1810,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json({"error": "Conversation text is required"}, HTTPStatus.BAD_REQUEST)
             return
         background = clean_booth_background(data.get("background") or data.get("backgroundId") or data.get("background_id"))
+        language = clean_response_language(data.get("language") or data.get("responseLanguage") or data.get("response_language"))
 
         avatar = avatar_meta(avatar_id)
         record_id = str(uuid.uuid4())
@@ -1620,7 +1823,18 @@ class Handler(SimpleHTTPRequestHandler):
         video_file = files.get("video")
         if audio_file or video_file:
             try:
-                job = self.start_avatar_job(record_id, user, avatar_id, tts_speaker_id, text, audio_file, video_file, is_guest=is_guest, background=background)
+                job = self.start_avatar_job(
+                    record_id,
+                    user,
+                    avatar_id,
+                    tts_speaker_id,
+                    text,
+                    audio_file,
+                    video_file,
+                    is_guest=is_guest,
+                    background=background,
+                    language=language,
+                )
             except Exception as exc:
                 self.send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
                 return
@@ -1628,7 +1842,10 @@ class Handler(SimpleHTTPRequestHandler):
             return
         else:
             summary = text[:36]
-            reply_text = f"{avatar['reply']} You mentioned \"{summary}\"; record audio/video to generate a real avatar."
+            if language == "zh":
+                reply_text = f"{avatar['reply']} 你提到“{summary}”；请录制语音或视频来生成数字人回复。"
+            else:
+                reply_text = f"{avatar['reply']} You mentioned \"{summary}\"; record audio/video to generate a real avatar."
 
         if not is_guest:
             with connect() as conn:
@@ -1644,7 +1861,7 @@ class Handler(SimpleHTTPRequestHandler):
                         avatar_id,
                         text,
                         reply_text,
-                        english_subtitle_text(reply_text, reply_text),
+                        subtitle_text_for_language(reply_text, reply_text, language),
                         "",
                         video_url,
                         audio_url,
@@ -1660,6 +1877,7 @@ class Handler(SimpleHTTPRequestHandler):
                 "avatarId": avatar_id,
                 "avatarName": avatar["name"],
                 "replyText": reply_text,
+                "language": language,
                 "videoUrl": video_url,
                 "audioUrl": audio_url,
                 "createdAt": created_at,
@@ -1668,7 +1886,19 @@ class Handler(SimpleHTTPRequestHandler):
             }
         )
 
-    def start_avatar_job(self, record_id, user, avatar_id, tts_speaker_id, text, audio_file, video_file, is_guest=False, background="study"):
+    def start_avatar_job(
+        self,
+        record_id,
+        user,
+        avatar_id,
+        tts_speaker_id,
+        text,
+        audio_file,
+        video_file,
+        is_guest=False,
+        background="study",
+        language="en",
+    ):
         if not AVATAR_SCRIPT.exists():
             raise RuntimeError(f"Avatar pipeline script not found: {AVATAR_SCRIPT}")
 
@@ -1677,6 +1907,7 @@ class Handler(SimpleHTTPRequestHandler):
         if is_guest:
             mark_guest_artifact(upload_dir, record_id, user.get("id", ""))
 
+        uploaded_video = None
         input_video = None
         input_video_valid = False
         input_video_warning = ""
@@ -1684,19 +1915,33 @@ class Handler(SimpleHTTPRequestHandler):
             suffix = Path(video_file.get("filename") or "input.webm").suffix.lower() or ".webm"
             if suffix not in {".webm", ".mp4", ".mov", ".m4v"}:
                 suffix = ".webm"
-            input_video = upload_dir / f"input_video{suffix}"
-            input_video.write_bytes(video_file["data"])
-            input_video_valid, input_video_warning = self.validate_input_video(input_video)
+            uploaded_video = upload_dir / f"input_video_source{suffix}"
+            uploaded_video.write_bytes(video_file["data"])
+            source_valid, source_warning = self.validate_input_video(uploaded_video)
+            if source_valid:
+                canonical_video = upload_dir / "input_video.mp4"
+                input_video_valid, input_video_warning = self.transcode_input_video(
+                    uploaded_video,
+                    canonical_video,
+                )
+                if input_video_valid:
+                    input_video = canonical_video
+            else:
+                input_video_warning = source_warning
 
         input_wav = upload_dir / "input.wav"
         if audio_file and audio_file.get("data"):
             input_wav.write_bytes(audio_file["data"])
-        elif input_video and input_video_valid:
-            self.extract_audio_from_video(input_video, input_wav)
+        elif uploaded_video:
+            self.extract_audio_from_video(uploaded_video, input_wav)
         else:
             raise RuntimeError("Record video or audio before sending to the avatar system.")
         if input_wav.stat().st_size == 0:
             raise RuntimeError("Captured microphone audio is empty. Turn Mic on and record again.")
+
+        language = clean_response_language(language)
+        context_snapshot = upload_dir / "conversation_context.json"
+        write_conversation_context_snapshot(user["id"], context_snapshot)
 
         run_id = f"3depb_{record_id.replace('-', '')[:16]}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
         run_dir = AVATAR_OUTPUT_ROOT / run_id
@@ -1715,6 +1960,14 @@ class Handler(SimpleHTTPRequestHandler):
             str(tts_speaker_id),
             "--background",
             clean_booth_background(background),
+            "--language",
+            language,
+            "--session_id",
+            conversation_session_key(user["id"]),
+            "--turn_id",
+            record_id,
+            "--conversation_context",
+            str(context_snapshot),
         ]
         background_image = booth_background_image_path(background)
         if background_image:
@@ -1741,6 +1994,7 @@ class Handler(SimpleHTTPRequestHandler):
             "avatarId": avatar_id,
             "ttsSpeakerId": tts_speaker_id,
             "background": clean_booth_background(background),
+            "language": language,
             "userId": user["id"],
             "username": user["username"],
             "isGuest": bool(is_guest),
@@ -1748,9 +2002,11 @@ class Handler(SimpleHTTPRequestHandler):
             "createdAt": now_iso(),
             "runDir": str(run_dir),
             "logPath": str(web_log),
+            "contextPath": str(context_snapshot),
             "replyText": "",
-            "inputVideoUrl": self.output_url(input_video),
+            "inputVideoUrl": self.output_url(uploaded_video),
             "inputVideoPath": str(input_video) if input_video else "",
+            "inputVideoSourcePath": str(uploaded_video) if uploaded_video else "",
             "inputVideoValid": bool(input_video_valid),
             "inputVideoWarning": input_video_warning,
             "workerHealth": health,
@@ -1826,53 +2082,75 @@ class Handler(SimpleHTTPRequestHandler):
 
         output_video = manifest.get("output_video")
         reply_wav = manifest.get("artifact_enhanced_reply_wav") or manifest.get("artifact_reply_wav") or manifest.get("reply_wav")
-        subtitle_text = english_subtitle_text(
+        with PIPELINE_JOBS_LOCK:
+            existing_job = dict(PIPELINE_JOBS.get(job_id) or {})
+        if not existing_job:
+            return
+        language = clean_response_language(manifest.get("response_language") or existing_job.get("language"))
+        reply_text = str(manifest.get("reply_text") or "").strip()
+        subtitle_text = subtitle_text_for_language(
             manifest.get("reply_text") or "",
             manifest.get("subtitle_text") or manifest.get("tts_text") or read_task1_tts_text(manifest.get("task1_reply_json")),
+            language,
         )
+        user_text = user_text_from_manifest(manifest, existing_job.get("text") or "")
         combined_video_url = ""
+        if existing_job.get("inputVideoPath") and existing_job.get("inputVideoValid") and output_video:
+            combined_video_url = self.combine_turn_videos(
+                Path(existing_job["inputVideoPath"]),
+                Path(output_video),
+                AVATAR_UPLOAD_ROOT / job_id / "combined_turn.mp4",
+            )
         with PIPELINE_JOBS_LOCK:
             job = PIPELINE_JOBS.get(job_id)
             if not job:
                 return
-            if job.get("inputVideoPath") and job.get("inputVideoValid") and output_video:
-                combined_video_url = self.combine_turn_videos(
-                    Path(job["inputVideoPath"]),
-                    Path(output_video),
-                    AVATAR_UPLOAD_ROOT / job_id / "combined_turn.mp4",
-                )
             job["status"] = "done"
             job["stage"] = "done"
             job["stageLabel"] = "Avatar ready"
             job["progress"] = 100
-            job["replyText"] = manifest.get("reply_text") or ""
+            job["replyText"] = reply_text
             job["subtitleText"] = subtitle_text
+            job["userText"] = user_text
+            job["language"] = language
             job["videoUrl"] = self.output_url(output_video)
             job["audioUrl"] = self.output_url(reply_wav)
             job["combinedVideoUrl"] = combined_video_url
-            avatar = avatar_meta(job["avatarId"])
-            if not job.get("isGuest"):
-                with connect() as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO conversations
-                          (id, user_id, avatar_id, user_text, reply_text, subtitle_text, user_video_url, video_url, audio_url, combined_video_url, created_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            job_id,
-                            job["userId"],
-                            job["avatarId"],
-                            job["text"],
-                            job["replyText"] or "",
-                            job.get("subtitleText") or english_subtitle_text(job.get("replyText") or "", job.get("replyText") or ""),
-                            job.get("inputVideoUrl") or "",
-                            job["videoUrl"],
-                            job["audioUrl"],
-                            job.get("combinedVideoUrl") or "",
-                            now_iso(),
+            completed_job = dict(job)
+
+        append_conversation_turn(
+            completed_job["userId"],
+            completed_job.get("userText") or "",
+            completed_job.get("replyText") or "",
+            completed_job.get("language") or "en",
+        )
+        if not completed_job.get("isGuest"):
+            with connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO conversations
+                      (id, user_id, avatar_id, user_text, reply_text, subtitle_text, user_video_url, video_url, audio_url, combined_video_url, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        completed_job["userId"],
+                        completed_job["avatarId"],
+                        completed_job.get("userText") or completed_job.get("text") or "",
+                        completed_job.get("replyText") or "",
+                        completed_job.get("subtitleText")
+                        or subtitle_text_for_language(
+                            completed_job.get("replyText") or "",
+                            completed_job.get("replyText") or "",
+                            completed_job.get("language") or "en",
                         ),
-                    )
+                        completed_job.get("inputVideoUrl") or "",
+                        completed_job.get("videoUrl") or "",
+                        completed_job.get("audioUrl") or "",
+                        completed_job.get("combinedVideoUrl") or "",
+                        now_iso(),
+                    ),
+                )
 
     def combine_turn_videos(self, user_video, avatar_video, output):
         if not FFMPEG_BIN.exists():
@@ -1927,7 +2205,62 @@ class Handler(SimpleHTTPRequestHandler):
             return ""
         return self.output_url(output)
 
-    def validate_input_video(self, input_video):
+    def transcode_input_video(self, source_video, output_video):
+        if not FFMPEG_BIN.exists():
+            return False, "ffmpeg is unavailable, so captured video cannot enter multimodal inference."
+        source_video = Path(source_video)
+        output_video = Path(output_video)
+        output_video.parent.mkdir(parents=True, exist_ok=True)
+        command = [
+            str(FFMPEG_BIN),
+            "-y",
+            "-fflags",
+            "+genpts",
+            "-i",
+            str(source_video),
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-vf",
+            "fps=25,format=yuv420p",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-vsync",
+            "cfr",
+            "-c:a",
+            "aac",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-movflags",
+            "+faststart",
+            str(output_video),
+        ]
+        try:
+            proc = subprocess.run(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=90,
+            )
+        except Exception as exc:
+            return False, f"Captured video transcoding failed; continuing with audio only: {exc}"
+        if proc.returncode != 0 or not output_video.exists() or output_video.stat().st_size < 2048:
+            detail = (proc.stdout or "").strip()[-1200:]
+            return False, f"Captured video transcoding failed; continuing with audio only: {detail}"
+        valid, warning = self.validate_input_video(output_video, require_canonical_mp4=True)
+        if not valid:
+            return False, warning
+        return True, ""
+
+    def validate_input_video(self, input_video, require_canonical_mp4=False):
         if not input_video or not Path(input_video).exists():
             return False, "No captured video file was saved."
         if Path(input_video).stat().st_size < 2048:
@@ -1941,17 +2274,34 @@ class Handler(SimpleHTTPRequestHandler):
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_type",
+            "stream=codec_type,codec_name,avg_frame_rate,width,height:format=format_name,duration",
             "-of",
-            "csv=p=0",
+            "json",
             str(input_video),
         ]
         try:
             proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
         except Exception as exc:
             return False, f"Could not validate captured video; continuing with audio only: {exc}"
-        if proc.returncode != 0 or "video" not in (proc.stdout or ""):
+        if proc.returncode != 0:
             return False, f"Captured video could not be decoded; continuing with audio only: {(proc.stdout or '').strip()[-500:]}"
+        try:
+            probe = json.loads(proc.stdout or "{}")
+        except json.JSONDecodeError as exc:
+            return False, f"Captured video metadata is invalid; continuing with audio only: {exc}"
+        streams = probe.get("streams") or []
+        stream = next((item for item in streams if item.get("codec_type") == "video"), None)
+        if not stream or not stream.get("width") or not stream.get("height"):
+            return False, "Captured video has no usable video stream; continuing with audio only."
+        if require_canonical_mp4:
+            format_name = str((probe.get("format") or {}).get("format_name") or "")
+            frame_rate = str(stream.get("avg_frame_rate") or "0/0")
+            if "mp4" not in format_name and "mov" not in format_name:
+                return False, "Canonical video is not an MP4 container; continuing with audio only."
+            if stream.get("codec_name") != "h264":
+                return False, "Canonical video is not H.264; continuing with audio only."
+            if frame_rate in {"", "0/0", "N/A"}:
+                return False, "Canonical video has no stable frame rate; continuing with audio only."
         return True, ""
 
     def handle_avatar_job(self, job_id):
@@ -2028,6 +2378,10 @@ class Handler(SimpleHTTPRequestHandler):
                     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
                 except json.JSONDecodeError:
                     manifest = {}
+        response_language = clean_response_language(
+            manifest.get("response_language") or state.get("response_language") or payload.get("language")
+        )
+        payload["language"] = response_language
         if payload["status"] == "running":
             current = state.get("current_stage") or payload.get("stage") or "starting"
             finished = state.get("finished_stages") or []
@@ -2052,9 +2406,10 @@ class Handler(SimpleHTTPRequestHandler):
         if state and payload["status"] != "failed":
             dialogue_extra = (state.get("extra") or {}).get("dialogue_agent") or {}
             partial_reply = state.get("reply_text") or dialogue_extra.get("reply_text")
-            partial_subtitle = english_subtitle_text(
+            partial_subtitle = subtitle_text_for_language(
                 partial_reply or "",
                 state.get("subtitle_text") or state.get("tts_text") or read_task1_tts_text(state.get("task1_reply_json")),
+                response_language,
             )
             partial_wav = state.get("artifact_enhanced_reply_wav") or state.get("artifact_reply_wav") or state.get("reply_wav")
             if partial_reply and not payload.get("replyText"):
@@ -2074,12 +2429,17 @@ class Handler(SimpleHTTPRequestHandler):
         if manifest and payload["status"] != "failed":
             output_video = manifest.get("output_video")
             reply_wav = manifest.get("artifact_enhanced_reply_wav") or manifest.get("artifact_reply_wav") or manifest.get("reply_wav")
-            subtitle_text = english_subtitle_text(
+            subtitle_text = subtitle_text_for_language(
                 manifest.get("reply_text") or payload.get("replyText") or "",
                 manifest.get("subtitle_text") or manifest.get("tts_text") or read_task1_tts_text(manifest.get("task1_reply_json")),
+                response_language,
             )
             payload["replyText"] = manifest.get("reply_text") or payload.get("replyText") or ""
-            payload["subtitleText"] = subtitle_text or english_subtitle_text(payload.get("replyText") or "", payload.get("subtitleText") or "")
+            payload["subtitleText"] = subtitle_text or subtitle_text_for_language(
+                payload.get("replyText") or "",
+                payload.get("subtitleText") or "",
+                response_language,
+            )
             payload["videoUrl"] = self.output_url(output_video) or payload.get("videoUrl") or ""
             payload["audioUrl"] = self.output_url(reply_wav) or payload.get("audioUrl") or ""
             if not manifest.get("error") and output_video:

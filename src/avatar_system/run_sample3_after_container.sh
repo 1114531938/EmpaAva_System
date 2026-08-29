@@ -11,7 +11,8 @@ if [[ -z "${OPENAI_API_KEY:-}" ]]; then
   exit 1
 fi
 
-ROOT="${AVATAR_SYSTEM_ROOT:-/scratch/e1554543/avatar_system_full}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="${AVATAR_SYSTEM_ROOT:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 
 export HF_HOME="$ROOT/runtime/cache/hf"
 export XDG_CACHE_HOME="$ROOT/runtime/cache/xdg"

@@ -1,0 +1,13 @@
+# Runtime additions required by DEEPTalk's upstream installation guide.
+# Python 3.9 and the CUDA 11.3 wheel set are intentional: the published
+# PyTorch3D wheel below is built for exactly this Python/PyTorch/CUDA tuple.
+--extra-index-url https://download.pytorch.org/whl/cu113
+--find-links https://dl.fbaipublicfiles.com/pytorch3d/packaging/wheels/py39_cu113_pyt1121/download.html
+
+torch==1.12.1+cu113
+torchvision==0.13.1+cu113
+torchaudio==0.12.1+cu113
+pytorch3d==0.7.2
+huggingface-hub==0.23.3
+
+-r requirements.txt

@@ -52,6 +52,7 @@ nvidia-nvjitlink==13.0.88
 nvidia-nvshmem-cu13==3.4.5
 nvidia-nvtx==13.0.85
 openai-whisper==20250625
+openai>=1.0,<2.0
 packaging==26.0
 pandas==2.3.3
 pillow==12.2.0
